@@ -417,8 +417,12 @@ step_verify() {
   step "Verification"
   if (( DRY_RUN )); then
     log "[dry-run] would run scripts/verify.sh"
-  else
-    bash "${SCRIPT_DIR}/scripts/verify.sh" "${ENABLED_MODULES[@]+"${ENABLED_MODULES[@]}"}"
+    return 0
+  fi
+  # Verification reports; it never aborts the run. Failures are expected on a
+  # first pass until the manual login steps below are done.
+  if ! bash "${SCRIPT_DIR}/scripts/verify.sh" "${ENABLED_MODULES[@]+"${ENABLED_MODULES[@]}"}"; then
+    warn "Some checks failed (marked ✘ above). Rerun scripts/verify.sh after the manual steps."
   fi
 }
 
