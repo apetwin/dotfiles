@@ -1,0 +1,5 @@
+# Machine-local, never committed
+config/git/local
+config/ssh/config.d/*.conf
+*.log
+.DS_Store

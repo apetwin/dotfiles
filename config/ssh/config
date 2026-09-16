@@ -1,0 +1,19 @@
+# ~/.ssh/config — no keys, no hosts with secrets. Add private hosts in
+# ~/.ssh/config.d/*.conf (ignored by the repo if you keep this in git).
+Include ~/.ssh/config.d/*.conf
+
+Host github.com
+    User git
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+Host *
+    AddKeysToAgent yes
+    UseKeychain yes
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+    HashKnownHosts no
+    ControlMaster auto
+    ControlPath ~/.ssh/sockets/%r@%h-%p
+    ControlPersist 10m

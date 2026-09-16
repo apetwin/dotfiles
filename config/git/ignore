@@ -1,0 +1,19 @@
+# Global ignores — machine/editor noise only, never project rules.
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+*.swp
+*~
+.idea/
+.vscode/*
+!.vscode/settings.json
+.envrc
+.env
+.env.*
+.direnv/
+.terraform/
+*.tfstate
+*.tfstate.backup
+.terragrunt-cache/
+.mise.local.toml

@@ -1,5 +1,7 @@
-# Starship prompt — Tokyo Night palette
-# https://starship.rs/config/
+# Starship prompt — Tokyo Night palette. https://starship.rs/config/
+# Cloud/k8s modules show only when the relevant context is set.
+command_timeout = 500
+add_newline = true
 
 format = """
 $directory\
@@ -13,12 +15,15 @@ $terraform\
 $python\
 $nodejs\
 $golang\
+$java\
+$cmd_duration\
 $line_break\
 $character"""
 
 [directory]
 style = "bold #7aa2f7"
 truncation_length = 4
+truncate_to_repo = true
 
 [git_branch]
 symbol = " "
@@ -30,29 +35,30 @@ style = "#f7768e"
 [aws]
 symbol = "  "
 style = "bold #e0af68"
-format = '[$symbol($profile )]($style)'
-disabled = false
+format = "[$symbol($profile )(\\($region\\) )]($style)"
+force_display = false
 
 [gcloud]
 symbol = "  "
 style = "bold #7dcfff"
-disabled = false
+format = "[$symbol$project(\\($region\\) )]($style)"
 
 [azure]
 symbol = "  "
 style = "bold #9ece6a"
+format = "[$symbol($subscription )]($style)"
 disabled = false
 
 [kubernetes]
 symbol = "☸ "
 style = "bold #7aa2f7"
-format = '[$symbol$context( \($namespace\))]($style) '
+format = "[$symbol$context( \\($namespace\\))]($style) "
 disabled = false
 
 [terraform]
 symbol = "💠 "
 style = "bold #bb9af7"
-disabled = false
+format = "[$symbol$version]($style) "
 
 [python]
 symbol = " "
@@ -65,6 +71,14 @@ style = "#9ece6a"
 [golang]
 symbol = " "
 style = "#7dcfff"
+
+[java]
+symbol = " "
+style = "#e0af68"
+
+[cmd_duration]
+min_time = 2000
+style = "#565f89"
 
 [character]
 success_symbol = "[➜](bold #9ece6a)"

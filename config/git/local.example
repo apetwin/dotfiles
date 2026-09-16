@@ -1,0 +1,7 @@
+# Copied to ~/.config/git/local by bootstrap.sh. Not tracked. Fill in and keep local.
+[user]
+	name = Your Name
+	email = you@example.com
+# Optional: separate identity for work repos
+# [includeIf "gitdir:~/work/"]
+#	path = ~/.config/git/work
