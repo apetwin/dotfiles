@@ -28,7 +28,7 @@ brew "gitleaks"
 # ---- Cloud CLIs ----
 brew "awscli"
 cask "session-manager-plugin"
-cask "google-cloud-sdk"
+cask "gcloud-cli"        # renamed from google-cloud-sdk; still installs to share/google-cloud-sdk
 brew "azure-cli"
 brew "fwdcloudsec/granted/granted"   # builds from source; needs go (installed by mise)
 
