@@ -1,0 +1,17 @@
+# ~/.config/mise/config.toml — global defaults. Repos override with their own
+# .mise.toml (or .terraform-version / .python-version / .nvmrc / .go-version).
+# Change a global default: `mise use -g terraform@1.12` — this rewrites the file
+# in the dotfiles repo (it is a symlink); commit the change.
+
+[tools]
+python = "3.12"
+node = "lts"
+go = "latest"
+terraform = "latest"
+opentofu = "latest"
+terragrunt = "latest"
+
+[settings]
+# Honour .terraform-version etc. left behind by tfswitch/tfenv-era repos.
+idiomatic_version_file_enable_tools = ["terraform", "python", "node", "go"]
+experimental = false

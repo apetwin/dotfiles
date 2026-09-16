@@ -1,0 +1,71 @@
+# Starship prompt — Tokyo Night palette
+# https://starship.rs/config/
+
+format = """
+$directory\
+$git_branch\
+$git_status\
+$aws\
+$gcloud\
+$azure\
+$kubernetes\
+$terraform\
+$python\
+$nodejs\
+$golang\
+$line_break\
+$character"""
+
+[directory]
+style = "bold #7aa2f7"
+truncation_length = 4
+
+[git_branch]
+symbol = " "
+style = "bold #bb9af7"
+
+[git_status]
+style = "#f7768e"
+
+[aws]
+symbol = "  "
+style = "bold #e0af68"
+format = '[$symbol($profile )]($style)'
+disabled = false
+
+[gcloud]
+symbol = "  "
+style = "bold #7dcfff"
+disabled = false
+
+[azure]
+symbol = "  "
+style = "bold #9ece6a"
+disabled = false
+
+[kubernetes]
+symbol = "☸ "
+style = "bold #7aa2f7"
+format = '[$symbol$context( \($namespace\))]($style) '
+disabled = false
+
+[terraform]
+symbol = "💠 "
+style = "bold #bb9af7"
+disabled = false
+
+[python]
+symbol = " "
+style = "#7dcfff"
+
+[nodejs]
+symbol = " "
+style = "#9ece6a"
+
+[golang]
+symbol = " "
+style = "#7dcfff"
+
+[character]
+success_symbol = "[➜](bold #9ece6a)"
+error_symbol = "[➜](bold #f7768e)"
