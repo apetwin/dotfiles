@@ -4,7 +4,7 @@
 
 # ---- Taps ----
 tap "fwdcloudsec/granted"    # homebrew-core "granted" is broken (missing `assume`)
-tap "terraform-linters/tap"  # tflint left homebrew-core (v0.61+ only in the project tap)
+tap "terraform-linters/tap"  # tflint left homebrew-core; the tap ships it as a CASK
 
 # ---- Shell / prompt / terminal ----
 brew "starship"
@@ -56,7 +56,7 @@ brew "stern"
 brew "argocd"
 
 # ---- IaC helpers (terraform/opentofu/terragrunt come from mise) ----
-brew "terraform-linters/tap/tflint"
+cask "terraform-linters/tap/tflint"   # yes, cask: prebuilt binary from the project tap
 brew "terraform-docs"
 
 # ---- Editors ----
