@@ -210,12 +210,21 @@ step_brew() {
     else
       warn "HOMEBREW_INSTALLER_SHA256 not set. Review the script before it runs."
       if [[ -t 0 && -w /dev/tty ]]; then
+        log "Opening the installer in ${PAGER:-less}; quit the pager to continue."
         ${PAGER:-less} "${tmp}/install.sh" </dev/tty >/dev/tty 2>&1
       fi
       confirm "Run the Homebrew installer (requires sudo for ${BREW_PREFIX})?" \
         || die "Homebrew installation declined."
     fi
-    NONINTERACTIVE=1 /bin/bash "${tmp}/install.sh"
+    if (( ASSUME_YES )); then
+      # NONINTERACTIVE mode uses `sudo -n`, so credentials must already be cached.
+      log "Caching sudo credentials: the installer creates ${BREW_PREFIX} owned by ${USER}."
+      sudo -v
+      NONINTERACTIVE=1 /bin/bash "${tmp}/install.sh"
+    else
+      # Interactive: the installer prompts for RETURN and for your password itself.
+      /bin/bash "${tmp}/install.sh" </dev/tty
+    fi
     rm -rf "$tmp"
     eval "$("${BREW_PREFIX}/bin/brew" shellenv)"
   fi
