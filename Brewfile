@@ -3,7 +3,8 @@
 # Audit: brew bundle cleanup --file=Brewfile   (add --force to remove extras)
 
 # ---- Taps ----
-tap "fwdcloudsec/granted"   # homebrew-core "granted" is broken (missing `assume`)
+tap "fwdcloudsec/granted"    # homebrew-core "granted" is broken (missing `assume`)
+tap "terraform-linters/tap"  # tflint left homebrew-core (v0.61+ only in the project tap)
 
 # ---- Shell / prompt / terminal ----
 brew "starship"
@@ -55,7 +56,7 @@ brew "stern"
 brew "argocd"
 
 # ---- IaC helpers (terraform/opentofu/terragrunt come from mise) ----
-brew "tflint"
+brew "terraform-linters/tap/tflint"
 brew "terraform-docs"
 
 # ---- Editors ----
