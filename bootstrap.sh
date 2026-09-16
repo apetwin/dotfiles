@@ -53,9 +53,10 @@ step() { printf '\n%s==> %s%s\n' "$(_c '1;32')" "$*" "$(_c 0)"; }
 warn() { printf '%sWARN:%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
 die()  { printf '%sERROR:%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
 
+CURRENT_STEP=""
 on_error() {
   local line="$1" cmd="$2"
-  printf '%sFAILED%s at line %s: %s\n' "$(_c '1;31')" "$(_c 0)" "$line" "$cmd" >&2
+  printf '%sFAILED%s in step %s (line %s): %s\n' "$(_c '1;31')" "$(_c 0)" "${CURRENT_STEP:-?}" "$line" "$cmd" >&2
   printf 'Log: %s\n' "$LOG_FILE" >&2
   printf 'Fix the cause and rerun; every step is idempotent.\n' >&2
 }
@@ -439,6 +440,7 @@ main() {
   local s
   for s in "${steps[@]}"; do
     declare -F "step_${s}" >/dev/null || die "Unknown step: ${s}"
+    CURRENT_STEP="$s"
     "step_${s}"
   done
 

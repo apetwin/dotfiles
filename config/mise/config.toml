@@ -4,7 +4,7 @@
 # in the dotfiles repo (it is a symlink); commit the change.
 
 [tools]
-python = "3.12"
+python = "3.13"
 node = "lts"
 go = "latest"
 terraform = "latest"

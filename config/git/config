@@ -53,9 +53,10 @@
 [commit]
 	gpgsign = true
 
-# GitHub over SSH; gh handles HTTPS auth via its keychain-stored token.
+# Fetch/clone over HTTPS (works anonymously, no key needed), push over SSH.
+# A plain insteadOf would force tools like mise/pre-commit/helm to clone via SSH.
 [url "git@github.com:"]
-	insteadOf = "https://github.com/"
+	pushInsteadOf = "https://github.com/"
 [credential "https://github.com"]
 	helper = !gh auth git-credential
 
