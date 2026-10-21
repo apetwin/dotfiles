@@ -1,0 +1,85 @@
+name: e2e
+
+# A real install, not a dry run: a hosted macOS runner is a Mac these dotfiles
+# have never touched. It costs ~20-30 macOS minutes, so it runs only when the
+# install changes, monthly (catches upstream breakage), or on demand.
+on:
+  pull_request:
+    paths:
+      - bootstrap.sh
+      - Brewfile
+      - brewfiles/**
+      - bin/**
+      - config/**
+      - scripts/**
+      - .github/workflows/e2e.yml
+  schedule:
+    - cron: "41 5 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      # mise lists Terraform/OpenTofu/Terragrunt releases through the GitHub API.
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test fixtures (git identity; CI-only key, bootstrap never makes passphrase-less ones)
+        run: |
+          mkdir -p ~/.config/git ~/.ssh && chmod 700 ~/.ssh
+          git config --file ~/.config/git/local user.name "CI"
+          git config --file ~/.config/git/local user.email "ci@example.invalid"
+          ssh-keygen -q -t ed25519 -N '' -C ci -f ~/.ssh/id_ed25519
+
+      - name: "bootstrap, real install (no Colima VM: hosted runners lack nested virtualization)"
+        run: ./bootstrap.sh --yes --skip colima --with k8s-local,java,ai-extra,db-gui
+
+      - name: dot verify passes
+        run: ~/.local/bin/dot verify
+
+      - name: Second run changes nothing (saved modules, idempotent steps)
+        run: |
+          ./bootstrap.sh --yes --skip colima | tee "$RUNNER_TEMP/second-run.log"
+          if grep -E 'backup |\+ (ln|cp|mv) |\+ brew (uninstall|reinstall)|\+ launchctl bootstrap|\+ defaults write|Installing ' "$RUNNER_TEMP/second-run.log"; then
+            echo "::error::second run changed something"; exit 1
+          fi
+
+      - name: SSH-signed commit verifies through allowed_signers
+        run: |
+          eval "$(ssh-agent -s)"
+          ssh-add -q ~/.ssh/id_ed25519
+          cd "$(mktemp -d)" && git init -q && git commit -q --allow-empty -m e2e
+          git -c core.pager=cat log --show-signature -1 2>&1 | tee "$RUNNER_TEMP/sig.log"
+          grep -q 'Good "git" signature for ci@example.invalid' "$RUNNER_TEMP/sig.log"
+
+      - name: Interactive login zsh starts and finds the tools
+        run: |
+          zsh -lic 'for t in starship mise terraform tofu kubectl az assume codex claude dot; do printf "%-10s %s\n" $t "$(whence -p $t || whence $t)"; done'
+          for i in 1 2 3; do /usr/bin/time -p zsh -lic exit 2>&1 | grep real; done
+
+      - name: Update check runs
+        run: scripts/check-updates.sh
+
+      - name: iTerm2 screenshot (Dotfiles profile)
+        if: always()
+        run: |
+          open -a iTerm
+          sleep 30
+          screencapture -x "$RUNNER_TEMP/iterm2.png"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: iterm2-screenshot
+          path: ${{ runner.temp }}/iterm2.png
+          if-no-files-found: ignore

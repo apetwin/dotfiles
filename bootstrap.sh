@@ -6,7 +6,7 @@
 #
 # Usage:
 #   ./bootstrap.sh [--dry-run] [--yes] [--upgrade] [--with MOD,MOD] [--without MOD,MOD]
-#                  [--only STEP] [--list-modules] [--print-modules] [--help]
+#                  [--only STEP] [--skip STEP,STEP] [--list-modules] [--print-modules] [--help]
 #
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -41,7 +41,7 @@ readonly MODULES_SPEC=(
 )
 
 # Every step is idempotent; module steps and cleanup skip themselves when off.
-readonly STEPS=(preflight brew bundle dotfiles ssh mise colima cloud iterm2 ai maintenance macos_defaults cleanup verify)
+readonly STEPS=(preflight brew bundle dotfiles ssh mise docker colima cloud iterm2 ai maintenance macos_defaults cleanup verify)
 
 # ---------------------------------------------------------------------------
 # Runtime flags
@@ -51,6 +51,7 @@ ASSUME_YES=0
 UPGRADE=0
 PRINT_MODULES=0
 ONLY_STEP=""
+SKIP_STEPS=""
 WITH_MODULES=""
 WITHOUT_MODULES=""
 declare -a ENABLED_MODULES=()
@@ -118,6 +119,7 @@ Usage: ./bootstrap.sh [options]
   --with MOD,MOD     Enable optional modules (remembered for later runs)
   --without MOD,MOD  Disable modules, including default-on ones (remembered)
   --only STEP        Run preflight plus a single step
+  --skip STEP,STEP   Leave steps out (e.g. colima where no VM can run)
   --list-modules     Show modules and defaults
   --print-modules    Print the enabled modules, one per line, and exit
   --help, -h         This help
@@ -146,6 +148,7 @@ parse_args() {
       --with)      need_arg "$@"; WITH_MODULES="$2"; shift ;;
       --without)   need_arg "$@"; WITHOUT_MODULES="$2"; shift ;;
       --only)      need_arg "$@"; ONLY_STEP="$2"; shift ;;
+      --skip)      need_arg "$@"; SKIP_STEPS="$2"; shift ;;
       --list-modules) usage; exit 0 ;;
       --print-modules) PRINT_MODULES=1 ;;
       --help|-h)   usage; exit 0 ;;
@@ -512,12 +515,13 @@ step_mise() {
 }
 
 # ---------------------------------------------------------------------------
-# Step: Colima and the docker CLI
+# Step: docker CLI
 # ---------------------------------------------------------------------------
 # Homebrew's docker-buildx/docker-compose are CLI plugins the docker CLI only
 # finds through cliPluginsExtraDirs. The file can hold registry auth, so it is
 # merged in place, never linked or replaced.
-configure_docker_plugins() {
+step_docker() {
+  step "docker CLI"
   local cfg="${HOME}/.docker/config.json" dir="${BREW_PREFIX}/lib/docker/cli-plugins"
   if [[ -f "$cfg" ]] && jq -e --arg d "$dir" '(.cliPluginsExtraDirs // []) | index($d) != null' "$cfg" >/dev/null 2>&1; then
     log "ok      ${cfg} (cliPluginsExtraDirs)"
@@ -541,9 +545,11 @@ configure_docker_plugins() {
   log "Added ${dir} to cliPluginsExtraDirs in ${cfg}"
 }
 
+# ---------------------------------------------------------------------------
+# Step: Colima (the VM behind the docker CLI)
+# ---------------------------------------------------------------------------
 step_colima() {
   step "Colima"
-  configure_docker_plugins
   if ! command -v colima >/dev/null; then
     (( DRY_RUN )) && { log "[dry-run] colima not installed yet; skipping"; return 0; }
     die "colima not found; did the bundle step run?"
@@ -776,6 +782,10 @@ main() {
   local s
   for s in "${steps[@]}"; do
     declare -F "step_${s}" >/dev/null || die "Unknown step: ${s}"
+    if [[ ",${SKIP_STEPS//-/_}," == *",${s},"* ]]; then
+      log "Skipping step ${s} (--skip)"
+      continue
+    fi
     CURRENT_STEP="$s"
     "step_${s}"
   done

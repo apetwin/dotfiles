@@ -72,8 +72,8 @@ if command -v assume >/dev/null; then ok "assume"; else bad "assume" "granted in
 printf '\nContainers\n'
 check colima colima version
 check docker docker --version
-if docker compose version >/dev/null 2>&1; then ok "docker compose" "$(docker compose version --short 2>/dev/null)"; else bad "docker compose" "plugin not found: ./bootstrap.sh --only colima"; fi
-if docker buildx version >/dev/null 2>&1; then ok "docker buildx"; else bad "docker buildx" "plugin not found: ./bootstrap.sh --only colima"; fi
+if docker compose version >/dev/null 2>&1; then ok "docker compose" "$(docker compose version --short 2>/dev/null)"; else bad "docker compose" "plugin not found: ./bootstrap.sh --only docker"; fi
+if docker buildx version >/dev/null 2>&1; then ok "docker buildx"; else bad "docker buildx" "plugin not found: ./bootstrap.sh --only docker"; fi
 if colima status >/dev/null 2>&1; then
   ok "colima status" "running"
   if docker info >/dev/null 2>&1; then ok "docker daemon" "reachable"; else bad "docker daemon" "unreachable (docker context use colima)"; fi

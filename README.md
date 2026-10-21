@@ -25,8 +25,8 @@ lock).
 ## Layout
 
 ```
-bootstrap.sh              orchestrator: preflight → brew → bundle → dotfiles → ssh → mise → colima
-                          → cloud → iterm2 → ai → maintenance → macos-defaults → cleanup → verify
+bootstrap.sh              orchestrator: preflight → brew → bundle → dotfiles → ssh → mise → docker
+                          → colima → cloud → iterm2 → ai → maintenance → macos-defaults → cleanup → verify
 bin/dot                   entry point, linked to ~/.local/bin/dot (update / check / verify / …)
 Brewfile                  core packages (brew bundle)
 brewfiles/<module>.Brewfile   optional modules
@@ -58,6 +58,7 @@ Dotfiles are symlinked into `$HOME`; anything they replace is moved to
 | `--upgrade` | Also upgrade Brewfile packages and mise runtimes, then `brew cleanup` (`dot update` uses this) |
 | `--with a,b` / `--without a,b` | Toggle modules. The choice is saved to `~/.config/dotfiles/modules` |
 | `--only STEP` | Run preflight plus one step (`bundle`, `dotfiles`, `iterm2`, `ai`, …) |
+| `--skip STEP,STEP` | Leave steps out, e.g. `--skip colima` where no VM can run |
 | `--list-modules` | Show modules and their defaults |
 | `--print-modules` | Print the enabled modules (used by `dot verify` and `dot check`) |
 
@@ -75,6 +76,7 @@ its default.
 | What's pending | `dot check`: new repo commits, outdated Homebrew packages, unsatisfied Brewfiles, outdated mise runtimes. Installs nothing |
 | Weekly reminder | `maintenance` module: a user LaunchAgent (`local.dotfiles.check`) runs `dot check` on Mondays at 10:00 and posts a macOS notification when something is pending. Log: `~/.local/state/bootstrap/check.log`. Remove it with `./bootstrap.sh --without maintenance` |
 | Upstream drift | CI runs `scripts/check-brewfiles.sh` weekly. It fails when a formula or cask was removed, renamed, deprecated or disabled, moved from formula to cask (as `azure-cli` did in 2026-10), or when a third-party entry lacks `trusted: true`. Names are resolved against the official repos, as on a fresh Mac |
+| Real install | `.github/workflows/e2e.yml` runs `bootstrap.sh --yes --skip colima` on a hosted macOS runner (a Mac these dotfiles never touched): `dot verify` must pass, a second run must change nothing, a signed commit must verify, and an iTerm2 screenshot is attached. Runs when the install changes, monthly, or on demand (~20-30 macOS minutes) |
 | Repo tooling | Dependabot bumps the SHA-pinned GitHub Actions; `pre-commit autoupdate` bumps hook revs |
 
 Unattended runs only report; upgrades always happen when you run `dot update`.
