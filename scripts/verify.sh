@@ -120,6 +120,15 @@ if [[ "$login_shell" == */zsh ]]; then ok "login shell" "$login_shell"; else bad
 for f in .zshenv .zprofile .zshrc .config/zsh/conf.d .config/starship.toml .config/git/config .config/git/ignore .config/mise/config.toml .ssh/config .local/bin/dot; do
   if [[ -L "$HOME/$f" ]]; then ok "$f" "symlink"; else bad "$f" "not a symlink"; fi
 done
+# ~/.local/bin comes before Homebrew on PATH (zprofile), so an old copy left
+# there by a standalone installer (uv's, say) silently wins over the Homebrew one.
+for b in "$HOME"/.local/bin/*; do
+  n="${b##*/}"
+  if [[ -f "$b" && -x "$b" && -e "/opt/homebrew/bin/$n" ]]; then
+    # shellcheck disable=SC2088  # "~" is a display label here
+    note "~/.local/bin/$n" "shadows Homebrew's $n; remove it if it's an old copy"
+  fi
+done
 email="$(git config --file "$HOME/.config/git/local" user.email 2>/dev/null || true)"
 [[ "$email" == "you@example.com" ]] && email=""
 if [[ -n "$email" ]]; then ok "git identity" "$email"; else bad "git identity" "edit ~/.config/git/local"; fi
