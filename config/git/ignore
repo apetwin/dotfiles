@@ -1,4 +1,4 @@
-# Global ignores — machine/editor noise only, never project rules.
+# Global ignores — machine/editor noise and secret-bearing files, never project rules.
 .DS_Store
 ._*
 .Spotlight-V100
@@ -11,9 +11,15 @@
 .envrc
 .env
 .env.*
+!.env.example
 .direnv/
 .terraform/
 *.tfstate
 *.tfstate.backup
+# Plan files hold resolved variables, secrets included (see the tofu-plan alias)
+tfplan
+*.tfplan
 .terragrunt-cache/
 .mise.local.toml
+# Claude Code per-user project settings
+.claude/settings.local.json

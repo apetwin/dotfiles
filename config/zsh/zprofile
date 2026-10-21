@@ -4,3 +4,7 @@ if [[ -x /opt/homebrew/bin/brew ]]; then
 fi
 typeset -U path
 path=("$HOME/.local/bin" $path)
+
+# mise shims for non-interactive login shells (`zsh -lc`, used by IDEs and AI
+# agents). Interactive shells run `mise activate` in conf.d, which takes over.
+(( $+commands[mise] )) && eval "$(mise activate zsh --shims)"

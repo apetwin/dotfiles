@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Mondays: catch upstream Homebrew renames/removals before a fresh bootstrap does.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: pre-commit (shellcheck, JSON/TOML/YAML, whitespace)
+        run: pipx run pre-commit run --all-files --show-diff-on-failure
+
+  macos:
+    # Apple Silicon runner: same arch and /bin/bash 3.2 as a fresh Mac.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history for the secret scan
+      - name: zsh config parses
+        run: for f in config/zsh/z* config/zsh/conf.d/*.zsh; do zsh -n "$f"; done
+      - name: Brewfile entries still resolve upstream
+        run: |
+          brew update --quiet # current Homebrew (tap trust) and metadata
+          scripts/check-brewfiles.sh --taps
+      - name: Secret scan (full history)
+        run: |
+          brew install --quiet gitleaks
+          gitleaks git --redact --verbose .
+      - name: bootstrap dry run, all modules
+        run: ./bootstrap.sh --dry-run --yes --with k8s-local,java,ai-extra,db-gui,net-deep,macos-defaults
+      - name: dot entry point
+        run: |
+          bin/dot help
+          bin/dot modules

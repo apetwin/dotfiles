@@ -1,37 +1,48 @@
 # macOS bootstrap — multi-cloud, Kubernetes, IaC, AI agents
 
-Idempotent setup for an Apple Silicon Mac used for AWS/GCP/Azure, EKS,
-Terraform/OpenTofu, containers, and AI coding agents. Homebrew is the package
-manager, `mise` manages runtimes, Colima runs containers, and no secret ever
-touches this repo.
+Idempotent, self-maintaining setup for an Apple Silicon Mac used for
+AWS/GCP/Azure, EKS, Terraform/OpenTofu, containers, and AI coding agents
+(Claude Code and Codex) in iTerm2. Homebrew is the package manager, `mise`
+manages runtimes, Colima runs containers, and no secret ever touches this repo.
 
 ## Quick start
 
 ```bash
-git clone <your-repo> ~/dotfiles && cd ~/dotfiles
+git clone https://github.com/apetwin/dotfiles.git ~/dotfiles && cd ~/dotfiles
 ./bootstrap.sh --dry-run          # see what would change
 ./bootstrap.sh                    # ~15 min on a fresh machine
-exec zsh
-scripts/verify.sh eks             # re-run any time
+exec zsh                          # or open iTerm2: the "Dotfiles" profile is the default
+dot verify                        # re-run any time
 ```
 
-First run stops after triggering the Xcode Command Line Tools installer;
-rerun when it finishes. Every step checks before it acts, so rerunning is
-always safe.
+The repo is private. On a fresh Mac, `git` asks for a username and password:
+use your GitHub username and a fine-grained token with read access to this
+repo. The first `git` call also triggers the Xcode Command Line Tools
+installer; rerun `bootstrap.sh` when it finishes. Every step checks before it
+acts, so rerunning is always safe. Concurrent runs are refused (a `lockf`
+lock).
 
 ## Layout
 
 ```
-bootstrap.sh              orchestrator: preflight → brew → bundle → dotfiles → ssh → mise → colima → cloud → verify
+bootstrap.sh              orchestrator: preflight → brew → bundle → dotfiles → ssh → mise → colima
+                          → cloud → iterm2 → ai → maintenance → macos-defaults → cleanup → verify
+bin/dot                   entry point, linked to ~/.local/bin/dot (update / check / verify / …)
 Brewfile                  core packages (brew bundle)
 brewfiles/<module>.Brewfile   optional modules
 config/zsh/               zshenv, zprofile, zshrc + conf.d/*.zsh (loaded in order)
-config/starship.toml      prompt
+config/starship.toml      prompt (Tokyo Night)
+config/iterm2/            Dynamic Profile: font, colors, Option-as-Esc+, notifications
+config/agents/AGENTS.md   global instructions shared by Claude Code and Codex
+config/codex/config.toml  Codex starting config (copied once, then Codex owns it)
 config/git/               config, ignore, local.example (identity is copied, never committed)
 config/mise/config.toml   global runtime versions
 config/ssh/config         no keys; private hosts go in ~/.ssh/config.d/*.conf
 scripts/verify.sh         post-install checks
+scripts/check-updates.sh  pending-update report (weekly LaunchAgent, `dot check`)
+scripts/check-brewfiles.sh  upstream drift check for every Brewfile entry (CI)
 scripts/macos-defaults.sh user-scope preferences (opt-in module)
+.github/                  CI (lint, Brewfile drift, dry run) and Dependabot
 ```
 
 Dotfiles are symlinked into `$HOME`; anything they replace is moved to
@@ -42,14 +53,76 @@ Dotfiles are symlinked into `$HOME`; anything they replace is moved to
 
 | Flag | Effect |
 |---|---|
-| `--dry-run` | Print every command; run `brew bundle check` instead of installing |
+| `--dry-run` | Print every command; run `brew bundle check` instead of installing. Read-only |
 | `--yes` | Skip confirmations. Never generates a passphrase-less SSH key |
-| `--with a,b` / `--without a,b` | Toggle modules |
-| `--only STEP` | Run preflight plus one step (`bundle`, `dotfiles`, `mise`, …) |
+| `--upgrade` | Also upgrade Brewfile packages and mise runtimes, then `brew cleanup` (`dot update` uses this) |
+| `--with a,b` / `--without a,b` | Toggle modules. The choice is saved to `~/.config/dotfiles/modules` |
+| `--only STEP` | Run preflight plus one step (`bundle`, `dotfiles`, `iterm2`, `ai`, …) |
 | `--list-modules` | Show modules and their defaults |
+| `--print-modules` | Print the enabled modules (used by `dot verify` and `dot check`) |
 
-Modules: `eks` (on by default), `k8s-local`, `java`, `ai-extra`, `db-gui`,
-`net-deep`, `macos-defaults`. Details are in each `brewfiles/*.Brewfile` header.
+Modules: `eks` and `maintenance` (on by default), `k8s-local`, `java`,
+`ai-extra`, `db-gui`, `net-deep`, `macos-defaults`. Details are in each
+`brewfiles/*.Brewfile` header. Saved choices beat defaults, so a later run
+without flags keeps the same set. A module added to the repo later starts at
+its default.
+
+## Keeping it current
+
+| What | How |
+|---|---|
+| Everything, on demand | `dot update`: `git pull --ff-only` (skipped when the repo has local changes), then `bootstrap.sh --upgrade`. New Brewfile entries get installed, listed packages and casks (Claude Code and Codex included) and mise runtimes get upgraded, then `brew cleanup` |
+| What's pending | `dot check`: new repo commits, outdated Homebrew packages, unsatisfied Brewfiles, outdated mise runtimes. Installs nothing |
+| Weekly reminder | `maintenance` module: a user LaunchAgent (`local.dotfiles.check`) runs `dot check` on Mondays at 10:00 and posts a macOS notification when something is pending. Log: `~/.local/state/bootstrap/check.log`. Remove it with `./bootstrap.sh --without maintenance` |
+| Upstream drift | CI runs `scripts/check-brewfiles.sh` weekly. It fails when a formula or cask was removed, renamed, deprecated or disabled, moved from formula to cask (as `azure-cli` did in 2026-10), or when a third-party entry lacks `trusted: true`. Names are resolved against the official repos, as on a fresh Mac |
+| Repo tooling | Dependabot bumps the SHA-pinned GitHub Actions; `pre-commit autoupdate` bumps hook revs |
+
+Unattended runs only report; upgrades always happen when you run `dot update`.
+That way nothing changes under a running shell or agent session.
+
+## Terminal: iTerm2
+
+`config/iterm2/dotfiles.json` is a Dynamic Profile named **Dotfiles**. It sets
+JetBrainsMono Nerd Font Mono 14 (starship symbols), the Tokyo Night colors that
+match the prompt, and unlimited scrollback. New tabs open in the current
+directory. Left Option sends Esc+, for Claude Code's Option shortcuts, zsh
+Alt-word movement and fzf's Alt-C. Right Option still types special
+characters. Notification Center alerts are enabled, including escape-sequence
+alerts, so Claude Code and Codex can post desktop notifications. It inherits
+everything else from iTerm2's built-in "Default" profile. Edits made in the
+iTerm2 UI don't stick to a Dynamic Profile; change the JSON instead.
+
+On a fresh iTerm2, bootstrap makes Dotfiles the default profile. If you already
+chose a default, it is left alone: switch in Settings > Profiles > Dotfiles >
+Other Actions > Set as Default.
+
+Left at iTerm2 defaults on purpose:
+- *Applications in terminal may access clipboard* (Settings > General >
+  Selection). Claude Code's `/copy` needs it, but any program in the terminal,
+  remote ones included, could then write your clipboard. Turn it on if you want
+  that.
+- iTerm2's own Claude Code integration (session status, workgroups). Its setup
+  enables the Python API and merges a hook into `~/.claude/settings.json`.
+
+## AI agents
+
+| | Claude Code | Codex |
+|---|---|---|
+| Install | `claude-code` cask (stable channel) | `codex` cask |
+| Updates | `dot update`. Homebrew installs never self-update | `dot update`. `check_for_update_on_startup = false` |
+| Global instructions | `~/.claude/CLAUDE.md` → `config/agents/AGENTS.md` | `~/.codex/AGENTS.md` → same file |
+| Settings | `~/.claude/settings.json` is not managed: `/config`, `/model` and iTerm2 write to it | `~/.codex/config.toml` copied once from `config/codex/`; Codex records trust and notices in it |
+| Completions | n/a | zsh, from the cask |
+| Sign-in | `claude` | `codex` (ChatGPT account or API key) |
+
+`AGENTS.md` describes this machine (mise, uv, Colima) and the production
+guardrails: name the target and ask before anything that mutates infra, prefer
+plan/diff/dry-run, never create or print credentials. An existing
+`CLAUDE.md`/`AGENTS.md` is never replaced. `dot verify` reports it as yours.
+
+Non-interactive login shells (`zsh -lc`, which IDEs and agents use) get mise
+shims from `~/.zprofile`, so `terraform`, `python` and `node` resolve there too.
+`ai-extra` adds OpenCode and Ollama.
 
 ## Privileges and security settings
 
@@ -66,6 +139,8 @@ The script never uses `sudo` itself. Three things prompt for a password:
 No Gatekeeper, firewall, FileVault, SIP, or Privacy & Security setting is
 touched. The `macos-defaults` module writes only Finder/Dock/keyboard
 preferences in your user domain and prints each `defaults write` as it runs.
+The maintenance LaunchAgent is per-user (`~/Library/LaunchAgents`) and only
+reads.
 
 ## First login (interactive, never scripted)
 
@@ -73,13 +148,14 @@ Nothing in this repo stores or installs credentials. After bootstrap:
 
 | Service | Command | Where the credential lives |
 |---|---|---|
-| Git identity | edit `~/.config/git/local` | local file, untracked |
-| SSH / commit signing | add `~/.ssh/id_ed25519.pub` to GitHub as **auth** and **signing** key | key in `~/.ssh`, passphrase in Keychain |
-| GitHub CLI | `gh auth login` | Keychain (via `gh`) |
+| Git identity | asked for during bootstrap, or edit `~/.config/git/local` then `./bootstrap.sh --only ssh` | local file, untracked |
+| GitHub CLI + SSH auth key | `gh auth login` (choose SSH, upload `~/.ssh/id_ed25519.pub`) | Keychain (via `gh`) |
+| Commit signing key | `gh auth refresh -s admin:ssh_signing_key && gh ssh-key add ~/.ssh/id_ed25519.pub --type signing` | key in `~/.ssh`, passphrase in Keychain |
 | AWS | `aws configure sso` then `granted sso populate --sso-start-url <url> --sso-region <region>` | SSO token cache in `~/.aws/sso/cache`; **no** `~/.aws/credentials` |
 | GCP | `gcloud init && gcloud auth application-default login` | `~/.config/gcloud` |
 | Azure | `az login` | `~/.azure` |
-| Claude Code | `claude` | `~/.claude` |
+| Claude Code | `claude` | Keychain |
+| Codex | `codex` | `~/.codex/auth.json` |
 | Containers registries | `docker login` (stored via `docker-credential-osxkeychain`) | Keychain |
 
 Per-project secrets: put `export FOO=$(security find-generic-password -a "$USER" -s foo -w)`
@@ -89,31 +165,45 @@ git-ignored. Encrypted-at-rest files use `sops` + `age`.
 ## Design decisions
 
 - **Starship + brew plugins, no Oh My Zsh.** Startup stays well under 100 ms
-  (`ZPROF=1 zsh -i -c exit` to measure). Completions are cached daily and
-  heavy ones (`kubectl`, `helm`, `eksctl`, …) load on first use. Nothing is
-  git-cloned at shell level, so there is nothing to SHA-pin.
+  (`ZPROF=1 zsh -i -c exit` to measure). The completion dump is trusted for a
+  day, then fully rechecked. Homebrew formulae and casks ship their own
+  completions (`kubectl`, `helm`, `az`, `codex`, …), which compinit loads on first
+  Tab. Nothing is git-cloned at shell level, so there is nothing to SHA-pin.
 - **mise replaces tfswitch/tfenv/pyenv/nvm.** Global defaults in
   `config/mise/config.toml`; per repo, `.mise.toml` or a legacy
   `.terraform-version` wins. `mise use terraform@1.9` in a repo is the new
   `tfswitch`. Terraform and OpenTofu are both installed; `tf` aliases Terraform.
+  `CHECKPOINT_DISABLE=1` stops HashiCorp tools from calling home.
 - **Colima, not Docker Desktop or OrbStack.** Free for corporate use, no GUI,
   Virtualization.framework (`--vm-type vz`, virtiofs mounts), no kernel
-  extension. Resize with `colima stop && colima start --cpu N --memory N`.
-- **granted from the `fwdcloudsec/granted` tap.** The homebrew-core formula
-  shipped without `assume`. The tap builds from source (Go comes from mise).
+  extension. Resize with `colima stop && colima start --cpu N --memory N`;
+  start at login with `brew services start colima`. Homebrew's `docker compose`
+  and `docker buildx` are CLI plugins: bootstrap merges `cliPluginsExtraDirs`
+  into `~/.docker/config.json` (merged, never replaced, because it can hold
+  registry auth).
+- **Homebrew 7 tap trust.** An untrusted third-party tap entry still installs
+  (`brew bundle` names it explicitly), but `brew outdated` and `brew upgrade`
+  silently skip it from then on. `trusted: true` on the
+  `terraform-linters/tap/tflint` line keeps it in the update cycle; trust is
+  granted per entry, never per tap. Everything else comes from the official
+  repos, including `granted`, whose core formula now ships `assume`.
 - **SSH commit signing.** One ed25519 key in Keychain serves auth and
   signing; `allowed_signers` lets `git log --show-signature` verify locally.
-- **Claude Code via the `claude-code` cask** (stable channel).
-  `DISABLE_AUTOUPDATER=1` is exported so Homebrew stays the single owner;
-  upgrade with `brew upgrade --cask claude-code`.
+  It is written only once your real email is set, and rewritten if the email
+  changes. `IgnoreUnknown UseKeychain` keeps the SSH config valid if
+  Homebrew's OpenSSH is installed too.
+- **GitHub HTTPS auth goes only through `gh`.** The git config clears Homebrew
+  git's system-wide `osxkeychain` helper for github.com, so a stale copy of the
+  token can't win after `gh` rotates it.
 - **Trivy** covers container, IaC and SBOM scanning; tfsec/checkov omitted.
 - **Not pinned:** Homebrew formulae (Homebrew's model is rolling), runtimes
-  (`latest`/`lts` globally, pinned per repo where it matters).
+  (`latest`/`lts` globally, pinned per repo where it matters). CI catches
+  upstream renames and removals instead.
 
 ## Verification
 
 ```bash
-scripts/verify.sh eks            # pass the enabled modules
+dot verify                       # all checks for the enabled modules (✘ fails, ! needs a look)
 brew bundle check --file=Brewfile
 mise doctor
 colima status && docker run --rm hello-world
@@ -123,10 +213,11 @@ git log --show-signature -1      # after your first signed commit
 ## Maintenance
 
 ```bash
-brewup                              # alias: brew update && upgrade && cleanup
+dot update                          # pull + install/upgrade everything this repo manages
+dot check                           # what's pending, without changing anything
+brewup                              # alias: brew update && upgrade && cleanup (all of Homebrew)
 brew bundle cleanup --file=Brewfile # list packages not in the Brewfile (--force to remove)
-mise upgrade                        # runtimes
-brew upgrade --cask claude-code
+pre-commit install                  # once per clone: shellcheck, gitleaks, JSON/TOML/YAML checks
 ```
 
 ## Rollback / uninstall
@@ -138,6 +229,13 @@ brew upgrade --cask claude-code
   individual items. Runtimes: `mise uninstall <tool>@<version>` or
   `rm -rf ~/.local/share/mise`.
 - **Colima:** `colima delete` removes the VM and all images/volumes.
+- **Update check:** `./bootstrap.sh --without maintenance` unloads and removes
+  the LaunchAgent.
+- **iTerm2 profile:** remove
+  `~/Library/Application Support/iTerm2/DynamicProfiles/dotfiles.json` and pick
+  another default profile.
+- **Agent files:** remove the `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
+  symlinks; `~/.codex/config.toml` is yours to keep or delete.
 - **macOS defaults:** `defaults delete <domain> <key>` for any key the
   module printed.
 - **SSH key:** `ssh-add -d ~/.ssh/id_ed25519 && rm ~/.ssh/id_ed25519*`, then

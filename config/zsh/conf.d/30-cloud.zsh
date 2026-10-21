@@ -14,7 +14,5 @@ if [[ -d "$_gcsdk" ]]; then
   source "$_gcsdk/completion.zsh.inc"
 fi
 unset _gcsdk
-export USE_GKE_GCLOUD_AUTH_PLUGIN=True
 
-# Azure (az completion is slow; load on demand with `az-completion`)
-az-completion() { source /opt/homebrew/etc/bash_completion.d/az 2>/dev/null; }
+# Azure: the azure-cli cask ships a native zsh completion (site-functions/_az).

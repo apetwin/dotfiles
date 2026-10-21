@@ -1,9 +1,12 @@
 # Aliases. ripgrep is NOT aliased as grep (scripts and muscle memory both break).
-alias ls="eza --group-directories-first"
-alias ll="eza -l --git --group-directories-first"
-alias la="eza -la --git --group-directories-first"
-alias lt="eza --tree --level=2"
-alias cat="bat --paging=never"
+# Replacements for core commands are guarded so a missing tool never breaks ls/cat.
+if (( $+commands[eza] )); then
+  alias ls="eza --group-directories-first"
+  alias ll="eza -l --git --group-directories-first"
+  alias la="eza -la --git --group-directories-first"
+  alias lt="eza --tree --level=2"
+fi
+(( $+commands[bat] )) && alias cat="bat --paging=never"
 alias rg="rg --smart-case"
 alias tf="terraform"
 alias tg="terragrunt"

@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# verify.sh — post-install checks. Read-only; safe to run any time.
-# Usage: scripts/verify.sh [enabled-module ...]
+# verify.sh — post-install checks. Read-only; safe to run any time (`dot verify`).
+# Usage: scripts/verify.sh [enabled-module ...]   (default: the saved module set)
 set -Eeuo pipefail
 
-pass=0; fail=0
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -x /opt/homebrew/bin/brew ]]; then eval "$(/opt/homebrew/bin/brew shellenv)"; fi
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1  # read-only checks
+if (( $# == 0 )); then
+  # shellcheck disable=SC2046  # module names never contain whitespace
+  set -- $("$REPO/bootstrap.sh" --print-modules)
+fi
+
+pass=0; fail=0; attention=0
 ok()   { printf '  \033[32m✔\033[0m %-28s %s\n' "$1" "${2:-}"; pass=$((pass+1)); }
 bad()  { printf '  \033[31m✘\033[0m %-28s %s\n' "$1" "${2:-missing}"; fail=$((fail+1)); }
+note() { printf '  \033[33m!\033[0m %-28s %s\n' "$1" "${2:-}"; attention=$((attention+1)); }  # needs a look, not a failure
 skip() { printf '  \033[2m–\033[0m %-28s %s\n' "$1" "${2:-skipped}"; }
 
 # check <name> [version-command...]
@@ -20,19 +29,42 @@ check() {
   fi
 }
 
+# check_mise <tool> <version-args...>: installed by mise, run through mise's own path.
+check_mise() {
+  local name="$1" bin; shift
+  if bin="$(mise which "$name" 2>/dev/null)"; then
+    ok "$name" "$("$bin" "$@" 2>&1 | head -1 || true)"
+  else
+    bad "$name" "run: mise install"
+  fi
+}
+
+check_app() { if [[ -d "/Applications/$1.app" ]]; then ok "$1"; else bad "$1" "/Applications/$1.app missing"; fi; }
+
+# check_agent_file <path>: our shared instructions, or a file the user wrote (fine too).
+check_agent_file() {
+  local f="$1" shared="$REPO/config/agents/AGENTS.md" label="~${1#"$HOME"}"
+  if [[ -L "$f" && "$(readlink "$f")" == "$shared" ]]; then ok "$label" "shared AGENTS.md"
+  elif [[ -e "$f" ]]; then note "$label" "your own file (shared one not linked)"
+  else bad "$label" "missing: ./bootstrap.sh --only ai"; fi
+}
+
 printf '\nCore\n'
 if [[ "$(uname -m)" == "arm64" ]]; then ok "arch" "arm64"; else bad "arch" "$(uname -m)"; fi
 check brew brew --version
-check git git --version
+# /usr/bin/git (Xcode CLT) also exists; make sure Homebrew's git wins on PATH.
+if [[ "$(command -v git)" == /opt/homebrew/* ]]; then ok "git" "$(git --version)"; else bad "git" "Homebrew git not first on PATH: $(command -v git)"; fi
 check gh gh --version
 check starship starship --version
 check mise mise --version
 check uv uv --version
+check jq jq --version
 
 printf '\nCloud\n'
 check aws aws --version
 check session-manager-plugin session-manager-plugin --version
 check gcloud gcloud --version
+if [[ -x /opt/homebrew/share/google-cloud-sdk/bin/gke-gcloud-auth-plugin ]]; then ok "gke-gcloud-auth-plugin"; else bad "gke-gcloud-auth-plugin" "run: ./bootstrap.sh --only cloud"; fi
 check az az version --query '"azure-cli"' -o tsv
 check granted granted --version
 if command -v assume >/dev/null; then ok "assume"; else bad "assume" "granted install incomplete"; fi
@@ -40,36 +72,75 @@ if command -v assume >/dev/null; then ok "assume"; else bad "assume" "granted in
 printf '\nContainers\n'
 check colima colima version
 check docker docker --version
-if colima status >/dev/null 2>&1; then ok "colima status" "running"; else bad "colima status" "not running"; fi
-if docker info >/dev/null 2>&1; then ok "docker daemon" "reachable"; else bad "docker daemon" "unreachable"; fi
+if docker compose version >/dev/null 2>&1; then ok "docker compose" "$(docker compose version --short 2>/dev/null)"; else bad "docker compose" "plugin not found: ./bootstrap.sh --only colima"; fi
+if docker buildx version >/dev/null 2>&1; then ok "docker buildx"; else bad "docker buildx" "plugin not found: ./bootstrap.sh --only colima"; fi
+if colima status >/dev/null 2>&1; then
+  ok "colima status" "running"
+  if docker info >/dev/null 2>&1; then ok "docker daemon" "reachable"; else bad "docker daemon" "unreachable (docker context use colima)"; fi
+else
+  note "colima status" "stopped: colima start   (autostart: brew services start colima)"
+fi
 
 printf '\nKubernetes\n'
 for t in kubectl helm k9s kubectx kustomize stern argocd; do check "$t"; done
 
 printf '\nIaC (mise-managed)\n'
-for t in terraform tofu terragrunt; do
-  if mise which "$t" >/dev/null 2>&1; then ok "$t" "$("$t" version 2>/dev/null | head -1)"; else bad "$t" "run: mise install"; fi
-done
+check_mise terraform version
+check_mise tofu version
+check_mise terragrunt --version
 check tflint tflint --version
 check terraform-docs terraform-docs --version
 check trivy trivy --version
 
 printf '\nLanguages (mise-managed)\n'
-for t in python node go; do
-  if mise which "$t" >/dev/null 2>&1; then ok "$t" "$("$t" --version 2>&1 | head -1)"; else bad "$t" "run: mise install"; fi
-done
+check_mise python --version
+check_mise node --version
+check_mise go version
 
 printf '\nShell & dotfiles\n'
-for f in .zshenv .zprofile .zshrc .config/starship.toml .config/git/config .config/mise/config.toml .ssh/config; do
+for f in .zshenv .zprofile .zshrc .config/zsh/conf.d .config/starship.toml .config/git/config .config/git/ignore .config/mise/config.toml .ssh/config .local/bin/dot; do
   if [[ -L "$HOME/$f" ]]; then ok "$f" "symlink"; else bad "$f" "not a symlink"; fi
 done
-if [[ -f "$HOME/.config/git/local" ]]; then ok "git identity file"; else bad "git identity file" "missing: $HOME/.config/git/local"; fi
-if grep -q "you@example.com" "$HOME/.config/git/local" 2>/dev/null; then bad "git identity" "still the template"; fi
+email="$(git config --file "$HOME/.config/git/local" user.email 2>/dev/null || true)"
+[[ "$email" == "you@example.com" ]] && email=""
+if [[ -n "$email" ]]; then ok "git identity" "$email"; else bad "git identity" "edit ~/.config/git/local"; fi
 if [[ -f "$HOME/.ssh/id_ed25519" ]]; then ok "ssh key"; else bad "ssh key" "missing: $HOME/.ssh/id_ed25519"; fi
-if [[ -f "$HOME/.config/git/allowed_signers" ]]; then ok "allowed_signers"; else bad "allowed_signers"; fi
+if [[ -n "$email" && -f "$HOME/.ssh/id_ed25519.pub" ]] \
+    && grep -qxF "$email $(cut -d' ' -f1,2 "$HOME/.ssh/id_ed25519.pub")" "$HOME/.config/git/allowed_signers" 2>/dev/null; then
+  ok "allowed_signers" "key + $email"
+else
+  bad "allowed_signers" "no entry for this key and email: ./bootstrap.sh --only ssh"
+fi
 
-printf '\nAI\n'
+printf '\nTerminal\n'
+check_app iTerm
+if [[ -L "$HOME/Library/Application Support/iTerm2/DynamicProfiles/dotfiles.json" ]]; then ok "iTerm2 profile" "Dotfiles"; else bad "iTerm2 profile" "run: ./bootstrap.sh --only iterm2"; fi
+if [[ "$(defaults read com.googlecode.iterm2 "Default Bookmark Guid" 2>/dev/null || true)" == "62F7D742-CDAC-4EB4-B434-560CEDB38ADB" ]]; then
+  ok "iTerm2 default profile" "Dotfiles"
+else
+  note "iTerm2 default profile" "not Dotfiles (Settings > Profiles > Other Actions > Set as Default)"
+fi
+if [[ -f "$HOME/Library/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf" ]]; then ok "Nerd Font" "JetBrainsMono NFM"; else bad "Nerd Font" "font-jetbrains-mono-nerd-font missing"; fi
+
+printf '\nAI agents\n'
 check claude claude --version
+check codex codex --version
+check_agent_file "$HOME/.claude/CLAUDE.md"
+check_agent_file "$HOME/.codex/AGENTS.md"
+# shellcheck disable=SC2088  # "~" is a display label here
+if [[ -f "$HOME/.codex/config.toml" ]]; then ok "~/.codex/config.toml" "present"; else bad "~/.codex/config.toml" "run: ./bootstrap.sh --only ai"; fi
+
+printf '\nHomebrew bundle\n'
+installed_formulae="$(brew list --formula -1 2>/dev/null || true)"
+for bf in "$REPO/Brewfile" "$@"; do
+  [[ "$bf" == /* ]] || bf="$REPO/brewfiles/${bf}.Brewfile"
+  [[ -f "$bf" ]] || continue
+  if brew bundle check --file="$bf" --no-upgrade >/dev/null 2>&1; then ok "${bf#"$REPO"/}" "satisfied"; else bad "${bf#"$REPO"/}" "missing packages: dot update"; fi
+  # bundle check calls this state satisfied, but the old formula's binary wins.
+  while IFS= read -r c; do
+    if grep -qxF "$c" <<<"$installed_formulae"; then bad "$c" "old formula shadows the cask: dot update"; fi
+  done < <(sed -nE 's/^cask "([^"/]+)".*/\1/p' "$bf")
+done
 
 printf '\nSecurity posture\n'
 if [[ -f "$HOME/.aws/credentials" ]]; then bad "aws credentials file" "static keys present; prefer SSO"; else ok "aws credentials file" "absent (SSO only)"; fi
@@ -80,14 +151,21 @@ for MODULE in "$@"; do
   case "$MODULE" in
     eks)        check eksctl eksctl version ;;
     k8s-local)  check kind; check kubectl-krew; check kubeconform ;;
-    java)       check java java -version ;;
-    ai-extra)   check codex; check opencode; check ollama ;;
-    db-gui)     check pgcli ;;
-    net-deep)   check tailscale; if [[ -d /Applications/Wireshark.app ]]; then ok "Wireshark"; else bad "Wireshark"; fi ;;
+    # /usr/bin/java is a stub that exists without any JDK; ask java_home instead.
+    java)       if v="$(/usr/libexec/java_home -v 21 2>/dev/null)"; then ok "JDK 21" "$v"; else bad "JDK 21" "temurin@21 missing"; fi ;;
+    ai-extra)   check opencode opencode --version; check ollama ;;
+    db-gui)     check pgcli; check_app DBeaver ;;
+    net-deep)   check_app Wireshark; check_app Tailscale ;;
+    maintenance)
+      if launchctl print "gui/$(id -u)/local.dotfiles.check" >/dev/null 2>&1; then
+        ok "update check agent" "loaded (Mondays 10:00)"
+      else
+        bad "update check agent" "not loaded: ./bootstrap.sh --only maintenance"
+      fi ;;
     macos-defaults) skip "macos-defaults" "nothing to verify" ;;
     *)          skip "$MODULE" "unknown module" ;;
   esac
 done
 
-printf '\n%d passed, %d failed\n' "$pass" "$fail"
+printf '\n%d passed, %d failed, %d need attention\n' "$pass" "$fail" "$attention"
 (( fail == 0 ))

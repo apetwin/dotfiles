@@ -10,11 +10,14 @@ export HOMEBREW_NO_ANALYTICS=1
 export HOMEBREW_NO_INSECURE_REDIRECT=1
 export HOMEBREW_NO_ENV_HINTS=1
 
-# Claude Code is managed by Homebrew; stop the in-app updater writing to ~/.local/bin
-export DISABLE_AUTOUPDATER=1
+# HashiCorp tools (terraform, packer, ...) skip the version-check call home.
+export CHECKPOINT_DISABLE=1
 
-# Keg-only formulae that need PATH
-[[ -d /opt/homebrew/opt/libpq/bin ]] && path=(/opt/homebrew/opt/libpq/bin $path)
+# Keg-only formulae that need PATH (newer curl/openssl than macOS ships, psql)
+for _k in curl openssl@3 libpq; do
+  [[ -d /opt/homebrew/opt/$_k/bin ]] && path=(/opt/homebrew/opt/$_k/bin $path)
+done
+unset _k
 
 # History
 HISTFILE="${XDG_STATE_HOME:-$HOME/.local/state}/zsh/history"

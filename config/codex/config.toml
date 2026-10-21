@@ -1,0 +1,14 @@
+# ~/.codex/config.toml — seeded once by bootstrap.sh, then yours. Codex writes to
+# this file itself (project trust, acknowledged notices), so it is copied, not
+# symlinked. Reference: https://developers.openai.com/codex/config-reference
+#
+# Sandbox and approval modes are deliberately left at Codex's defaults, which
+# depend on whether a project is trusted.
+
+# Homebrew owns updates (`dot update` upgrades the cask).
+check_for_update_on_startup = false
+
+[tui]
+# Desktop notifications via terminal escape sequences; the iTerm2 profile
+# enables "Send escape sequence-generated alerts".
+notifications = true

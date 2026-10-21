@@ -2,10 +2,11 @@
 #
 # bootstrap.sh — idempotent macOS (Apple Silicon) workstation setup.
 # See README.md for design notes, module descriptions, and rollback.
+# Runs under macOS /bin/bash 3.2: no mapfile, associative arrays or ${x,,}.
 #
 # Usage:
-#   ./bootstrap.sh [--dry-run] [--yes] [--with MOD,MOD] [--without MOD,MOD]
-#                  [--only STEP] [--list-modules] [--help]
+#   ./bootstrap.sh [--dry-run] [--yes] [--upgrade] [--with MOD,MOD] [--without MOD,MOD]
+#                  [--only STEP] [--list-modules] [--print-modules] [--help]
 #
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -21,23 +22,34 @@ readonly BREW_INSTALLER_URL="https://raw.githubusercontent.com/Homebrew/install/
 readonly STATE_DIR="${HOME}/.local/state/bootstrap"
 readonly BACKUP_DIR="${STATE_DIR}/backup/${RUN_TS}"
 readonly LOG_FILE="${STATE_DIR}/bootstrap-${RUN_TS}.log"
+readonly LOCK_FILE="${STATE_DIR}/bootstrap.lock"
+# Module choices persist so reruns, `dot update` and `dot verify` see the same set.
+readonly MODULES_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/dotfiles/modules"
+readonly ITERM_PROFILE_GUID="62F7D742-CDAC-4EB4-B434-560CEDB38ADB"  # config/iterm2/dotfiles.json
+readonly CHECK_AGENT_LABEL="local.dotfiles.check"
 
 # Optional modules. Format: name|default(on/off)|description
 readonly MODULES_SPEC=(
   "eks|on|EKS tooling (eksctl)"
   "k8s-local|off|Local clusters and validation (kind, krew, kubeconform)"
-  "java|off|Java runtime via mise (Temurin 21)"
-  "ai-extra|off|Additional agents and local models (Codex, OpenCode, Ollama)"
+  "java|off|Java runtime via Homebrew (Temurin 21)"
+  "ai-extra|off|More agents and local models (OpenCode, Ollama)"
   "db-gui|off|Database clients (pgcli, DBeaver)"
   "net-deep|off|Wireshark, Tailscale (privileged helpers / system extension)"
+  "maintenance|on|Weekly update check with a macOS notification (LaunchAgent)"
   "macos-defaults|off|User-scope Finder/Dock/keyboard preferences (no security settings)"
 )
+
+# Every step is idempotent; module steps and cleanup skip themselves when off.
+readonly STEPS=(preflight brew bundle dotfiles ssh mise colima cloud iterm2 ai maintenance macos_defaults cleanup verify)
 
 # ---------------------------------------------------------------------------
 # Runtime flags
 # ---------------------------------------------------------------------------
 DRY_RUN=0
 ASSUME_YES=0
+UPGRADE=0
+PRINT_MODULES=0
 ONLY_STEP=""
 WITH_MODULES=""
 WITHOUT_MODULES=""
@@ -47,11 +59,13 @@ declare -a ENABLED_MODULES=()
 # Logging and error handling
 # ---------------------------------------------------------------------------
 USE_COLOR=0; [[ -t 1 ]] && USE_COLOR=1
+# Helpers that print "$*" set IFS locally: the global IFS=$'\n\t' would join
+# arguments with newlines.
 _c() { (( USE_COLOR )) && printf '\033[%sm' "$1" || true; }
-log()  { printf '%s[%s]%s %s\n' "$(_c '1;36')" "$(date +%H:%M:%S)" "$(_c 0)" "$*"; }
-step() { printf '\n%s==> %s%s\n' "$(_c '1;32')" "$*" "$(_c 0)"; }
-warn() { printf '%sWARN:%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
-die()  { printf '%sERROR:%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
+log()  { local IFS=' '; printf '%s[%s]%s %s\n' "$(_c '1;36')" "$(date +%H:%M:%S)" "$(_c 0)" "$*"; }
+step() { local IFS=' '; printf '\n%s==> %s%s\n' "$(_c '1;32')" "$*" "$(_c 0)"; }
+warn() { local IFS=' '; printf '%sWARN:%s %s\n' "$(_c '1;33')" "$(_c 0)" "$*" >&2; }
+die()  { local IFS=' '; printf '%sERROR:%s %s\n' "$(_c '1;31')" "$(_c 0)" "$*" >&2; exit 1; }
 
 CURRENT_STEP=""
 on_error() {
@@ -64,12 +78,24 @@ trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 # run: execute a command, or print it in dry-run mode.
 run() {
+  local IFS=' '
   if (( DRY_RUN )); then
     printf '%s[dry-run]%s %s\n' "$(_c '2')" "$(_c 0)" "$*"
   else
     log "+ $*"
     "$@"
   fi
+}
+
+# retry: up to 3 attempts with backoff, for network-bound commands (brew, mise, gcloud).
+retry() {
+  local IFS=' ' attempt=1
+  until "$@"; do
+    (( attempt < 3 )) || return 1
+    warn "Attempt ${attempt} failed: $*; retrying in $(( attempt * 10 ))s"
+    sleep $(( attempt * 10 ))
+    attempt=$(( attempt + 1 ))
+  done
 }
 
 confirm() {
@@ -88,33 +114,40 @@ usage() {
 Usage: ./bootstrap.sh [options]
   --dry-run          Print what would change; make no changes
   --yes, -y          Assume yes for confirmations (still never creates passphrase-less keys)
-  --with MOD,MOD     Enable optional modules
-  --without MOD,MOD  Disable modules (including default-on ones)
+  --upgrade          Also upgrade Brewfile packages and mise runtimes, then clean up (`dot update`)
+  --with MOD,MOD     Enable optional modules (remembered for later runs)
+  --without MOD,MOD  Disable modules, including default-on ones (remembered)
   --only STEP        Run preflight plus a single step
   --list-modules     Show modules and defaults
+  --print-modules    Print the enabled modules, one per line, and exit
   --help, -h         This help
 EOF
   printf '\nModules (default state):\n'
-  local spec
+  local spec name def desc
   for spec in "${MODULES_SPEC[@]}"; do
     IFS='|' read -r name def desc <<<"$spec"
-    printf '  %-16s %-4s %s\n' "$name" "($def)" "$desc"
+    printf '  %-16s %-5s %s\n' "$name" "($def)" "$desc"
   done
-  printf '\nSteps for --only: preflight brew bundle dotfiles ssh mise colima cloud verify\n'
+  printf '\nSaved choices: %s\n' "$MODULES_FILE"
+  printf 'Steps for --only: %s\n' "$(IFS=' '; echo "${STEPS[*]//_/-}")"
 }
 
 # ---------------------------------------------------------------------------
-# Argument parsing
+# Argument parsing and modules
 # ---------------------------------------------------------------------------
+need_arg() { [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value (see --help)"; }
+
 parse_args() {
   while (( $# )); do
     case "$1" in
       --dry-run)   DRY_RUN=1 ;;
       --yes|-y)    ASSUME_YES=1 ;;
-      --with)      WITH_MODULES="$2"; shift ;;
-      --without)   WITHOUT_MODULES="$2"; shift ;;
-      --only)      ONLY_STEP="$2"; shift ;;
+      --upgrade)   UPGRADE=1 ;;
+      --with)      need_arg "$@"; WITH_MODULES="$2"; shift ;;
+      --without)   need_arg "$@"; WITHOUT_MODULES="$2"; shift ;;
+      --only)      need_arg "$@"; ONLY_STEP="$2"; shift ;;
       --list-modules) usage; exit 0 ;;
+      --print-modules) PRINT_MODULES=1 ;;
       --help|-h)   usage; exit 0 ;;
       *) die "Unknown argument: $1 (see --help)" ;;
     esac
@@ -122,15 +155,22 @@ parse_args() {
   done
 }
 
+# saved_state MODULE: prints on/off from MODULES_FILE, or nothing if never saved.
+saved_state() {
+  [[ -f "$MODULES_FILE" ]] || return 0
+  awk -F= -v m="$1" '$1 == m && ($2 == "on" || $2 == "off") { v = $2 } END { if (v) print v }' "$MODULES_FILE"
+}
+
+# Precedence: --with/--without > saved choice > MODULES_SPEC default.
 resolve_modules() {
-  local spec name def desc
+  local spec name def desc state
   for spec in "${MODULES_SPEC[@]}"; do
     IFS='|' read -r name def desc <<<"$spec"
-    local enabled=0
-    [[ "$def" == "on" ]] && enabled=1
-    [[ ",${WITH_MODULES}," == *",${name},"* ]] && enabled=1
-    [[ ",${WITHOUT_MODULES}," == *",${name},"* ]] && enabled=0
-    (( enabled )) && ENABLED_MODULES+=("$name")
+    state="$(saved_state "$name")"
+    [[ -n "$state" ]] || state="$def"
+    [[ ",${WITH_MODULES}," == *",${name},"* ]] && state=on
+    [[ ",${WITHOUT_MODULES}," == *",${name},"* ]] && state=off
+    if [[ "$state" == "on" ]]; then ENABLED_MODULES+=("$name"); fi
   done
   local -a requested=()
   IFS=',' read -r -a requested <<<"${WITH_MODULES},${WITHOUT_MODULES}"
@@ -145,6 +185,30 @@ module_enabled() {
   local m
   for m in "${ENABLED_MODULES[@]+"${ENABLED_MODULES[@]}"}"; do [[ "$m" == "$1" ]] && return 0; done
   return 1
+}
+
+save_modules() {
+  (( DRY_RUN )) && return 0
+  local spec name def desc
+  mkdir -p "$(dirname "$MODULES_FILE")"
+  {
+    printf '# Written by bootstrap.sh. Change with --with/--without, or edit and rerun.\n'
+    for spec in "${MODULES_SPEC[@]}"; do
+      IFS='|' read -r name def desc <<<"$spec"
+      if module_enabled "$name"; then printf '%s=on\n' "$name"; else printf '%s=off\n' "$name"; fi
+    done
+  } >"$MODULES_FILE"
+}
+
+# Re-run this script under lockf(1), which holds a kernel lock for the whole run:
+# a second bootstrap (say, two `dot update`s) is refused, and a crashed run
+# can't leave a stale lock behind.
+run_locked() {
+  mkdir -p "$STATE_DIR"
+  local rc=0
+  BOOTSTRAP_LOCKED=1 lockf -s -t 0 "$LOCK_FILE" "${SCRIPT_DIR}/bootstrap.sh" "$@" || rc=$?
+  (( rc != 75 )) || die "Another bootstrap.sh is running (lock: ${LOCK_FILE})."
+  exit "$rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -174,8 +238,17 @@ step_preflight() {
     warn "Intel Homebrew found at /usr/local. Leaving it alone; this script uses ${BREW_PREFIX}."
   fi
 
-  mkdir -p "$STATE_DIR"
-  log "Enabled modules: ${ENABLED_MODULES[*]:-none}"
+  # Later steps need brew on PATH even when run alone (--only) from a bare shell.
+  # Auto-update is off: step_brew runs `brew update` once, and dry runs stay read-only.
+  export HOMEBREW_NO_AUTO_UPDATE=1
+  export HOMEBREW_NO_ANALYTICS=1
+  export HOMEBREW_NO_INSECURE_REDIRECT=1
+  export HOMEBREW_NO_ENV_HINTS=1
+  if [[ -x "${BREW_PREFIX}/bin/brew" ]]; then
+    eval "$("${BREW_PREFIX}/bin/brew" shellenv)"
+  fi
+
+  log "Enabled modules: $(IFS=' '; echo "${ENABLED_MODULES[*]:-none}")"
 }
 
 # ---------------------------------------------------------------------------
@@ -183,10 +256,6 @@ step_preflight() {
 # ---------------------------------------------------------------------------
 step_brew() {
   step "Homebrew"
-  export HOMEBREW_NO_ANALYTICS=1
-  export HOMEBREW_NO_INSECURE_REDIRECT=1
-  export HOMEBREW_NO_ENV_HINTS=1
-
   if [[ -x "${BREW_PREFIX}/bin/brew" ]]; then
     eval "$("${BREW_PREFIX}/bin/brew" shellenv)"
     log "Homebrew present: $(brew --version | head -1)"
@@ -230,12 +299,31 @@ step_brew() {
     eval "$("${BREW_PREFIX}/bin/brew" shellenv)"
   fi
 
-  run brew update --quiet
+  retry run brew update --quiet
 }
 
 # ---------------------------------------------------------------------------
 # Step: Brewfile(s)
 # ---------------------------------------------------------------------------
+# Homebrew moves some formulae to casks (azure-cli in 2026-10). A machine set up
+# before the move keeps the old formula's binaries linked, and they block the
+# cask's, so swap the formula out first.
+swap_migrated_formulae() {
+  local formulae casks f name
+  formulae="$(brew list --formula -1 2>/dev/null || true)"
+  casks="$(brew list --cask -1 2>/dev/null || true)"
+  for f in "$@"; do
+    while IFS= read -r name; do
+      grep -qxF "$name" <<<"$formulae" || continue
+      warn "${name} is installed as a formula, but ${f##*/} wants the cask; replacing it."
+      run brew uninstall --formula "$name"
+      # A cask installed while the formula was linked skipped linking its own binary.
+      if grep -qxF "$name" <<<"$casks"; then run brew reinstall --cask "$name"; fi
+    done < <(sed -nE 's/^cask "([^"/]+)".*/\1/p' "$f")
+  done
+  return 0
+}
+
 step_bundle() {
   step "Homebrew bundle"
   if ! command -v brew >/dev/null; then
@@ -248,14 +336,17 @@ step_bundle() {
     local f="${SCRIPT_DIR}/brewfiles/${m}.Brewfile"
     [[ -f "$f" ]] && files+=("$f")
   done
+  swap_migrated_formulae "${files[@]}"
 
   local f
   for f in "${files[@]}"; do
     log "Bundle: ${f#"${SCRIPT_DIR}"/}"
     if (( DRY_RUN )); then
       brew bundle check --file="$f" --verbose || true
+    elif (( UPGRADE )); then
+      retry run brew bundle --file="$f" --upgrade
     else
-      brew bundle --file="$f" --no-upgrade
+      retry run brew bundle --file="$f" --no-upgrade
     fi
   done
 }
@@ -280,6 +371,61 @@ link_file() {
   run ln -s "$src" "$dst"
 }
 
+# seed_link: like link_file, but a file that is already there is kept, not replaced.
+seed_link() {
+  local src="$1" dst="$2"
+  [[ -e "$src" ]] || die "Missing source file: $src"
+  if [[ -L "$dst" && "$(readlink "$dst")" == "$src" ]]; then
+    log "ok      ${dst}"
+  elif [[ -e "$dst" || -L "$dst" ]]; then
+    log "kept    ${dst} (yours; shared version: ${src})"
+  else
+    run mkdir -p "$(dirname "$dst")"
+    run ln -s "$src" "$dst"
+  fi
+}
+
+# seed_copy: copy a starting config once; the tool owns the file afterwards.
+seed_copy() {
+  local src="$1" dst="$2"
+  [[ -e "$src" ]] || die "Missing source file: $src"
+  if [[ -e "$dst" ]]; then
+    log "kept    ${dst}"
+  else
+    run mkdir -p "$(dirname "$dst")"
+    run cp "$src" "$dst"
+  fi
+}
+
+# git_email: the identity email, or nothing while it is unset or still the template.
+git_email() {
+  local email
+  email="$(git config --file "${HOME}/.config/git/local" user.email 2>/dev/null || true)"
+  [[ "$email" == "you@example.com" ]] || printf '%s' "$email"
+}
+
+# Ask for name/email once, interactively. Never asked for in --yes or non-tty runs.
+ensure_git_identity() {
+  local file="${HOME}/.config/git/local" name email
+  email="$(git_email)"
+  if [[ -n "$email" ]]; then
+    log "ok      git identity: ${email}"
+    return 0
+  fi
+  if (( DRY_RUN || ASSUME_YES )) || [[ ! -t 0 ]]; then
+    warn "Git identity not set: edit ${file} (name, email), then rerun: ./bootstrap.sh --only ssh"
+    return 0
+  fi
+  read -r -p "Git user.name (e.g. Jane Doe): " name
+  read -r -p "Git user.email: " email
+  if [[ -z "$name" || "$email" != *@* ]]; then
+    warn "Skipped; edit ${file} later."
+    return 0
+  fi
+  run git config --file "$file" user.name "$name"
+  run git config --file "$file" user.email "$email"
+}
+
 step_dotfiles() {
   step "Dotfiles"
   local cfg="${SCRIPT_DIR}/config"
@@ -292,12 +438,13 @@ step_dotfiles() {
   link_file "${cfg}/git/ignore"        "${HOME}/.config/git/ignore"
   link_file "${cfg}/mise/config.toml"  "${HOME}/.config/mise/config.toml"
   link_file "${cfg}/ssh/config"        "${HOME}/.ssh/config"
+  link_file "${SCRIPT_DIR}/bin/dot"    "${HOME}/.local/bin/dot"
 
   # Machine-local git identity lives outside the repo.
   if [[ ! -f "${HOME}/.config/git/local" ]]; then
     run cp "${cfg}/git/local.example" "${HOME}/.config/git/local"
-    warn "Edit ~/.config/git/local with your name/email (template copied)."
   fi
+  ensure_git_identity
 
   run mkdir -p "${HOME}/.ssh/sockets" "${HOME}/.ssh/config.d"
   run chmod 700 "${HOME}/.ssh" "${HOME}/.ssh/sockets"
@@ -317,24 +464,33 @@ step_ssh() {
   elif [[ -t 0 ]]; then
     log "Generating ed25519 key. Choose a passphrase; it is stored in Keychain."
     ssh-keygen -t ed25519 -a 100 -C "${USER}@$(hostname -s)" -f "$key"
-    ssh-add --apple-use-keychain "$key"
+    /usr/bin/ssh-add --apple-use-keychain "$key"  # Apple's build: Homebrew's has no Keychain support
   else
     warn "Non-interactive: skipping key generation (a passphrase-less key is not created automatically)."
     return 0
   fi
 
-  # Allowed-signers file lets git verify your own SSH-signed commits.
-  local signers="${HOME}/.config/git/allowed_signers"
-  if [[ -f "${key}.pub" ]] && ! grep -qsF "$(cut -d' ' -f2 "${key}.pub")" "$signers" 2>/dev/null; then
-    local email
-    email="$(git config --file "${HOME}/.config/git/local" user.email 2>/dev/null || echo "${USER}@$(hostname -s)")"
-    run mkdir -p "$(dirname "$signers")"
-    if (( DRY_RUN )); then
-      log "[dry-run] would append public key to ${signers}"
-    else
-      printf '%s %s\n' "$email" "$(cut -d' ' -f1,2 "${key}.pub")" >>"$signers"
-      log "Added key to ${signers}"
-    fi
+  # Allowed-signers file lets git verify your own SSH-signed commits. The
+  # principal must be your real commit email, so wait until it is set.
+  [[ -f "${key}.pub" ]] || return 0
+  local signers="${HOME}/.config/git/allowed_signers" email pubkey line
+  email="$(git_email)"
+  if [[ -z "$email" ]]; then
+    warn "Skipping ${signers} until your git email is set (rerun: ./bootstrap.sh --only ssh)."
+    return 0
+  fi
+  pubkey="$(cut -d' ' -f1,2 "${key}.pub")"
+  line="${email} ${pubkey}"
+  if grep -qxF "$line" "$signers" 2>/dev/null; then
+    log "ok      ${signers}"
+  elif (( DRY_RUN )); then
+    log "[dry-run] would write '${email} <key>' to ${signers}"
+  else
+    # Replace any older line for this key, e.g. one written with a previous email.
+    mkdir -p "$(dirname "$signers")"
+    { grep -vF "${pubkey#* }" "$signers" 2>/dev/null || true; printf '%s\n' "$line"; } >"${signers}.tmp"
+    mv "${signers}.tmp" "$signers"
+    log "Wrote ${signers}"
   fi
 }
 
@@ -348,21 +504,54 @@ step_mise() {
     die "mise not found; did the bundle step run?"
   fi
   run mise trust "${HOME}/.config/mise/config.toml"
-  run mise install --yes
+  retry run mise install --yes
+  if (( UPGRADE )); then
+    retry run mise upgrade --yes
+  fi
   (( DRY_RUN )) || mise list --current
 }
 
 # ---------------------------------------------------------------------------
-# Step: Colima
+# Step: Colima and the docker CLI
 # ---------------------------------------------------------------------------
+# Homebrew's docker-buildx/docker-compose are CLI plugins the docker CLI only
+# finds through cliPluginsExtraDirs. The file can hold registry auth, so it is
+# merged in place, never linked or replaced.
+configure_docker_plugins() {
+  local cfg="${HOME}/.docker/config.json" dir="${BREW_PREFIX}/lib/docker/cli-plugins"
+  if [[ -f "$cfg" ]] && jq -e --arg d "$dir" '(.cliPluginsExtraDirs // []) | index($d) != null' "$cfg" >/dev/null 2>&1; then
+    log "ok      ${cfg} (cliPluginsExtraDirs)"
+    return 0
+  fi
+  if (( DRY_RUN )); then
+    log "[dry-run] would add ${dir} to cliPluginsExtraDirs in ${cfg}"
+    return 0
+  fi
+  command -v jq >/dev/null || die "jq not found; did the bundle step run?"
+  local tmp
+  mkdir -p "${cfg%/*}"
+  tmp="$(mktemp "${cfg}.XXXXXX")"
+  if [[ -f "$cfg" ]]; then
+    jq --arg d "$dir" '.cliPluginsExtraDirs = ((.cliPluginsExtraDirs // []) + [$d])' "$cfg" >"$tmp" \
+      || { rm -f "$tmp"; die "${cfg} is not valid JSON; fix it and rerun."; }
+  else
+    jq -n --arg d "$dir" '{cliPluginsExtraDirs: [$d]}' >"$tmp"
+  fi
+  mv "$tmp" "$cfg"
+  log "Added ${dir} to cliPluginsExtraDirs in ${cfg}"
+}
+
 step_colima() {
   step "Colima"
+  configure_docker_plugins
   if ! command -v colima >/dev/null; then
     (( DRY_RUN )) && { log "[dry-run] colima not installed yet; skipping"; return 0; }
     die "colima not found; did the bundle step run?"
   fi
   if colima status >/dev/null 2>&1; then
     log "Colima already running"
+  elif (( UPGRADE )); then
+    log "Colima is stopped; an update doesn't start the VM (colima start)"
   else
     # vz + virtiofs: Apple Virtualization.framework, no kernel extension.
     run colima start --vm-type vz --vz-rosetta=false --mount-type virtiofs \
@@ -385,16 +574,125 @@ step_cloud() {
         | grep -qx gke-gcloud-auth-plugin; then
       log "gke-gcloud-auth-plugin present"
     else
-      run gcloud components install gke-gcloud-auth-plugin --quiet
+      retry run gcloud components install gke-gcloud-auth-plugin --quiet
     fi
   fi
 
-  # Claude Code: Homebrew owns updates; turn off the in-app updater.
-  if command -v claude >/dev/null && ! (( DRY_RUN )); then
-    claude config set -g autoUpdates false >/dev/null 2>&1 || warn "Could not set Claude autoUpdates=false (set DISABLE_AUTOUPDATER=1 instead; already exported in zsh)."
-  fi
-
   # Nothing here logs in. See README "First login" for the interactive commands.
+}
+
+# ---------------------------------------------------------------------------
+# Step: iTerm2 (Dynamic Profile: font, colors, Option-as-Esc+, notifications)
+# ---------------------------------------------------------------------------
+step_iterm2() {
+  step "iTerm2 profile"
+  link_file "${SCRIPT_DIR}/config/iterm2/dotfiles.json" \
+    "${HOME}/Library/Application Support/iTerm2/DynamicProfiles/dotfiles.json"
+
+  # Make "Dotfiles" the default profile on a fresh iTerm2 only; never override a choice.
+  local current
+  current="$(defaults read com.googlecode.iterm2 "Default Bookmark Guid" 2>/dev/null || true)"
+  if [[ "$current" == "$ITERM_PROFILE_GUID" ]]; then
+    log "ok      default iTerm2 profile: Dotfiles"
+  elif [[ -n "$current" ]]; then
+    log "iTerm2 has another default profile. To switch: Settings > Profiles > Dotfiles > Other Actions > Set as Default"
+  elif pgrep -qx iTerm2; then
+    warn "iTerm2 is running, so its default profile can't be set safely. Quit it and rerun: ./bootstrap.sh --only iterm2"
+  else
+    run defaults write com.googlecode.iterm2 "Default Bookmark Guid" -string "$ITERM_PROFILE_GUID"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Step: AI coding agents (Claude Code and Codex come from the core Brewfile)
+# ---------------------------------------------------------------------------
+step_ai() {
+  step "AI agents (Claude Code, Codex)"
+  local cfg="${SCRIPT_DIR}/config" d
+  for d in "${HOME}/.claude" "${HOME}/.codex"; do
+    [[ -d "$d" ]] || run mkdir -m 700 "$d"
+  done
+  # One instructions file for both agents; a file you already wrote is kept.
+  seed_link "${cfg}/agents/AGENTS.md" "${HOME}/.claude/CLAUDE.md"
+  seed_link "${cfg}/agents/AGENTS.md" "${HOME}/.codex/AGENTS.md"
+  # Codex writes to config.toml itself (project trust, notices): copy once, never link.
+  seed_copy "${cfg}/codex/config.toml" "${HOME}/.codex/config.toml"
+  # ~/.claude/settings.json is deliberately unmanaged: Claude Code (/config,
+  # /model) and iTerm2's Claude Code integration both write to it.
+}
+
+# ---------------------------------------------------------------------------
+# Step: maintenance module (weekly update check, user LaunchAgent)
+# ---------------------------------------------------------------------------
+render_check_agent() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${CHECK_AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>${SCRIPT_DIR}/scripts/check-updates.sh</string>
+    <string>--notify</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key>
+    <integer>1</integer>
+    <key>Hour</key>
+    <integer>10</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>${STATE_DIR}/check.log</string>
+  <key>StandardErrorPath</key>
+  <string>${STATE_DIR}/check.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+</dict>
+</plist>
+EOF
+}
+
+step_maintenance() {
+  local plist="${HOME}/Library/LaunchAgents/${CHECK_AGENT_LABEL}.plist"
+  local domain
+  domain="gui/$(id -u)"
+  if ! module_enabled maintenance; then
+    [[ -f "$plist" ]] || return 0
+    step "Maintenance check (module off: removing)"
+    run launchctl bootout "${domain}/${CHECK_AGENT_LABEL}" 2>/dev/null || true
+    run rm -f "$plist"
+    return 0
+  fi
+  step "Maintenance check (module: maintenance)"
+  local tmp
+  tmp="$(mktemp)"
+  render_check_agent >"$tmp"
+  plutil -lint -s "$tmp" || { rm -f "$tmp"; die "Generated LaunchAgent plist is invalid (path with XML characters?)"; }
+  if [[ -f "$plist" ]] && cmp -s "$tmp" "$plist" \
+      && launchctl print "${domain}/${CHECK_AGENT_LABEL}" >/dev/null 2>&1; then
+    rm -f "$tmp"
+    log "ok      ${plist} (loaded; runs Mondays 10:00)"
+    return 0
+  fi
+  if (( DRY_RUN )); then
+    rm -f "$tmp"
+    log "[dry-run] would install and load ${plist}"
+    return 0
+  fi
+  mkdir -p "${plist%/*}"
+  chmod 644 "$tmp"
+  mv "$tmp" "$plist"
+  launchctl bootout "${domain}/${CHECK_AGENT_LABEL}" 2>/dev/null || true
+  run launchctl bootstrap "$domain" "$plist" \
+    || warn "Could not load ${plist} (no GUI session?); it loads at next login."
 }
 
 # ---------------------------------------------------------------------------
@@ -411,6 +709,15 @@ step_macos_defaults() {
 }
 
 # ---------------------------------------------------------------------------
+# Step: cleanup (--upgrade only)
+# ---------------------------------------------------------------------------
+step_cleanup() {
+  (( UPGRADE )) || return 0
+  step "Cleanup"
+  run brew cleanup
+}
+
+# ---------------------------------------------------------------------------
 # Step: verification
 # ---------------------------------------------------------------------------
 step_verify() {
@@ -422,24 +729,49 @@ step_verify() {
   # Verification reports; it never aborts the run. Failures are expected on a
   # first pass until the manual login steps below are done.
   if ! bash "${SCRIPT_DIR}/scripts/verify.sh" "${ENABLED_MODULES[@]+"${ENABLED_MODULES[@]}"}"; then
-    warn "Some checks failed (marked ✘ above). Rerun scripts/verify.sh after the manual steps."
+    warn "Some checks failed (marked ✘ above). Rerun \`dot verify\` after the manual steps."
   fi
 }
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+next_steps() {
+  printf 'Next (interactive, never scripted):\n'
+  printf '  1. Open iTerm2 (profile "Dotfiles"), or: exec zsh\n'
+  [[ -n "$(git_email)" ]] || printf '     Edit ~/.config/git/local (name, email), then: ./bootstrap.sh --only ssh\n'
+  cat <<EOF
+  2. gh auth login   (pick SSH and upload ~/.ssh/id_ed25519.pub as an auth key)
+  3. gh auth refresh -s admin:ssh_signing_key && gh ssh-key add ~/.ssh/id_ed25519.pub --type signing
+  4. aws configure sso  ->  granted sso populate --sso-start-url <url> --sso-region <region>
+  5. gcloud init && gcloud auth application-default login
+  6. az login
+  7. claude, then codex   (each signs in on first run)
+  8. dot verify
+Stay current with: dot update   (the maintenance module checks weekly and notifies)
+Backups of replaced files (if any): ${BACKUP_DIR}
+EOF
+}
+
 main() {
   parse_args "$@"
   resolve_modules
-  mkdir -p "$STATE_DIR"
+  if (( PRINT_MODULES )); then
+    local m
+    for m in "${ENABLED_MODULES[@]+"${ENABLED_MODULES[@]}"}"; do printf '%s\n' "$m"; done
+    return 0
+  fi
+  if [[ -z "${BOOTSTRAP_LOCKED:-}" ]]; then run_locked "$@"; fi
   exec > >(tee -a "$LOG_FILE") 2>&1
   log "Log file: ${LOG_FILE}"
   (( DRY_RUN )) && warn "DRY RUN: no changes will be made."
+  (( UPGRADE )) && log "Upgrade mode: Brewfile packages and mise runtimes will be upgraded."
+  save_modules
 
-  local steps=(preflight brew bundle dotfiles ssh mise colima cloud macos_defaults verify)
+  local steps=("${STEPS[@]}")
   if [[ -n "$ONLY_STEP" ]]; then
-    steps=(preflight "${ONLY_STEP//-/_}")
+    steps=(preflight)
+    [[ "$ONLY_STEP" == "preflight" ]] || steps+=("${ONLY_STEP//-/_}")
   fi
   local s
   for s in "${steps[@]}"; do
@@ -449,18 +781,9 @@ main() {
   done
 
   step "Done"
-  cat <<EOF
-Next (interactive, never scripted):
-  1. Open a new iTerm2 window (or: exec zsh).
-  2. Edit ~/.config/git/local (name, email).
-  3. Add ~/.ssh/id_ed25519.pub to GitHub as both an auth key and a signing key.
-  4. gh auth login
-  5. aws configure sso  ->  granted sso populate --sso-start-url <url> --sso-region <region>
-  6. gcloud init && gcloud auth application-default login
-  7. az login
-  8. claude   (first run authenticates)
-Backups of replaced files (if any): ${BACKUP_DIR}
-EOF
+  if [[ -z "$ONLY_STEP" ]] && (( ! UPGRADE )); then
+    next_steps
+  fi
 }
 
 main "$@"
