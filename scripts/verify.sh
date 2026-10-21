@@ -98,6 +98,8 @@ check_mise node --version
 check_mise go version
 
 printf '\nShell & dotfiles\n'
+login_shell="$(dscl . -read "/Users/${USER}" UserShell 2>/dev/null | awk '{print $2}')"
+if [[ "$login_shell" == */zsh ]]; then ok "login shell" "$login_shell"; else bad "login shell" "${login_shell:-unknown}: chsh -s /bin/zsh"; fi
 for f in .zshenv .zprofile .zshrc .config/zsh/conf.d .config/starship.toml .config/git/config .config/git/ignore .config/mise/config.toml .ssh/config .local/bin/dot; do
   if [[ -L "$HOME/$f" ]]; then ok "$f" "symlink"; else bad "$f" "not a symlink"; fi
 done

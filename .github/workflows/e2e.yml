@@ -44,6 +44,10 @@ jobs:
       - name: "bootstrap, real install (no Colima VM: hosted runners lack nested virtualization)"
         run: ./bootstrap.sh --yes --skip colima --with k8s-local,java,ai-extra,db-gui
 
+      # The runner account's login shell is bash; bootstrap warned (non-interactive).
+      - name: Stand in for accepting bootstrap's "switch to /bin/zsh" prompt
+        run: sudo chsh -s /bin/zsh "$USER"
+
       - name: dot verify passes
         run: ~/.local/bin/dot verify
 

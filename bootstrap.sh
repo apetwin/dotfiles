@@ -429,6 +429,22 @@ ensure_git_identity() {
   run git config --file "$file" user.email "$email"
 }
 
+# The dotfiles are zsh config. A login shell left on bash (an account migrated
+# from an old Mac, or a CI runner) never loads them, in iTerm2 or anywhere else.
+ensure_login_shell() {
+  local current
+  current="$(dscl . -read "/Users/${USER}" UserShell 2>/dev/null | awk '{print $2}')"
+  if [[ "$current" == */zsh ]]; then
+    log "ok      login shell: ${current}"
+  elif (( DRY_RUN )); then
+    log "[dry-run] would offer: chsh -s /bin/zsh (login shell is ${current:-unknown})"
+  elif [[ -t 0 ]] && confirm "Login shell is ${current:-unknown}; switch to /bin/zsh (asks for your password)?"; then
+    run chsh -s /bin/zsh
+  else
+    warn "Login shell is ${current:-unknown}, so these zsh dotfiles won't load. Switch with: chsh -s /bin/zsh"
+  fi
+}
+
 step_dotfiles() {
   step "Dotfiles"
   local cfg="${SCRIPT_DIR}/config"
@@ -448,6 +464,7 @@ step_dotfiles() {
     run cp "${cfg}/git/local.example" "${HOME}/.config/git/local"
   fi
   ensure_git_identity
+  ensure_login_shell
 
   run mkdir -p "${HOME}/.ssh/sockets" "${HOME}/.ssh/config.d"
   run chmod 700 "${HOME}/.ssh" "${HOME}/.ssh/sockets"
