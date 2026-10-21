@@ -138,18 +138,27 @@ jobs:
           sys.exit(bad)
           EOF
 
-      # Best effort: hosted runners may block screen capture behind a permission prompt.
+      # Best effort. iTerm2 probes the local network on every launch, so macOS's
+      # one-time "find devices on local networks" dialog sits on top of the screen;
+      # capturing the iTerm2 window by id (-l) leaves it out.
       - name: iTerm2 screenshot
         if: always()
-        timeout-minutes: 2
+        timeout-minutes: 3
         continue-on-error: true
         run: |
           sleep 5 # let the prompt render
-          screencapture -x "$RUNNER_TEMP/iterm2.png"
+          screencapture -x "$RUNNER_TEMP/screen.png"
+          id=$(swift -e 'import CoreGraphics
+          let ws = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+          for w in ws where w["kCGWindowOwnerName"] as? String == "iTerm2" && (w["kCGWindowLayer"] as? Int) == 0 { print(w["kCGWindowNumber"]!); break }')
+          echo "iTerm2 window id: $id"
+          screencapture -x -o -l "$id" "$RUNNER_TEMP/iterm2-window.png"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: iterm2-screenshot
-          path: ${{ runner.temp }}/iterm2.png
+          path: |
+            ${{ runner.temp }}/iterm2-window.png
+            ${{ runner.temp }}/screen.png
           if-no-files-found: ignore

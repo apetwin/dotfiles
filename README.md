@@ -94,6 +94,11 @@ alerts, so Claude Code and Codex can post desktop notifications. It inherits
 everything else from iTerm2's built-in "Default" profile. Edits made in the
 iTerm2 UI don't stick to a Dynamic Profile; change the JSON instead.
 
+First launch asks twice, once each: macOS confirms opening an app downloaded
+from the Internet (click Open), and iTerm2 asks to find devices on local
+networks. Click Allow: on macOS 15 and later, without it `ssh`, `ping` and
+friends can't reach LAN hosts from iTerm2.
+
 On a fresh iTerm2, bootstrap makes Dotfiles the default profile. If you already
 chose a default, it is left alone: switch in Settings > Profiles > Dotfiles >
 Other Actions > Set as Default.
