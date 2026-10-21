@@ -70,12 +70,24 @@ jobs:
       - name: Update check runs
         run: scripts/check-updates.sh
 
-      - name: iTerm2 screenshot (Dotfiles profile)
-        if: always()
+      # iTerm2 sets ITERM_PROFILE to the session's profile name. The first session
+      # runs our zshrc, which sources ~/.zshrc.local, so a probe there proves the
+      # Dynamic Profile loaded, is the default, and the zsh config runs in iTerm2.
+      - name: iTerm2 opens a Dotfiles-profile session running our zsh config
+        timeout-minutes: 4
         run: |
+          echo 'print -r -- "profile=$ITERM_PROFILE term=$TERM_PROGRAM shell=$ZSH_VERSION" > ~/iterm-probe.txt' > ~/.zshrc.local
           open -a iTerm
-          sleep 30
-          screencapture -x "$RUNNER_TEMP/iterm2.png"
+          for _ in $(seq 1 90); do [[ -s ~/iterm-probe.txt ]] && break; sleep 2; done
+          cat ~/iterm-probe.txt
+          grep -q '^profile=Dotfiles term=iTerm.app' ~/iterm-probe.txt
+
+      # Best effort: hosted runners may block screen capture behind a permission prompt.
+      - name: iTerm2 screenshot
+        if: always()
+        timeout-minutes: 2
+        continue-on-error: true
+        run: screencapture -x "$RUNNER_TEMP/iterm2.png"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
