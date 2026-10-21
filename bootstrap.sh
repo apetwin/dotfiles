@@ -761,7 +761,7 @@ step_verify() {
 # ---------------------------------------------------------------------------
 next_steps() {
   printf 'Next (interactive, never scripted):\n'
-  printf '  1. Open iTerm2 (profile "Dotfiles"), or: exec zsh\n'
+  printf '  1. Open iTerm2 (profile "Dotfiles"); click Open, then Allow local network access\n'
   [[ -n "$(git_email)" ]] || printf '     Edit ~/.config/git/local (name, email), then: ./bootstrap.sh --only ssh\n'
   cat <<EOF
   2. gh auth login   (pick SSH and upload ~/.ssh/id_ed25519.pub as an auth key)
