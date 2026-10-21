@@ -327,6 +327,33 @@ swap_migrated_formulae() {
   return 0
 }
 
+# Casks link their binaries into ${BREW_PREFIX}/bin. A tool installed there with
+# Homebrew's npm (`npm install -g @anthropic-ai/claude-code`, `@openai/codex`)
+# owns that link, and the cask install aborts with "already a Binary". Hand the
+# tool over to its cask.
+swap_npm_globals() {
+  local f tokens bin link pkg
+  for f in "$@"; do
+    tokens="$(sed -nE 's/^cask "([^"/]+)".*/\1/p' "$f")"
+    [[ -n "$tokens" ]] || continue
+    # shellcheck disable=SC2086  # one cask token per word
+    while IFS= read -r bin; do
+      link="$(readlink "${BREW_PREFIX}/bin/${bin}" 2>/dev/null)" || continue
+      [[ "$link" == *lib/node_modules/* ]] || continue
+      pkg="${link#*lib/node_modules/}"
+      if [[ "$pkg" == @* ]]; then pkg="$(cut -d/ -f1-2 <<<"$pkg")"; else pkg="${pkg%%/*}"; fi
+      warn "${bin} comes from the npm package ${pkg}, but ${f##*/} installs it as a cask; replacing it."
+      if [[ -x "${BREW_PREFIX}/bin/npm" ]]; then
+        run "${BREW_PREFIX}/bin/npm" uninstall -g "$pkg"
+      else
+        run rm -f "${BREW_PREFIX}/bin/${bin}"  # npm itself is gone; the link is all that is left
+      fi
+    done < <(brew info --json=v2 --cask $tokens 2>/dev/null \
+      | jq -r '.casks[].artifacts[] | select(has("binary")) | (.target // (.binary[1].target? // .binary[0])) | split("/") | last')
+  done
+  return 0
+}
+
 step_bundle() {
   step "Homebrew bundle"
   if ! command -v brew >/dev/null; then
@@ -340,6 +367,7 @@ step_bundle() {
     [[ -f "$f" ]] && files+=("$f")
   done
   swap_migrated_formulae "${files[@]}"
+  if command -v jq >/dev/null; then swap_npm_globals "${files[@]}"; fi
 
   local f
   for f in "${files[@]}"; do

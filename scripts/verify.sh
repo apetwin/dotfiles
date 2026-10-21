@@ -17,13 +17,29 @@ bad()  { printf '  \033[31m✘\033[0m %-28s %s\n' "$1" "${2:-missing}"; fail=$((
 note() { printf '  \033[33m!\033[0m %-28s %s\n' "$1" "${2:-}"; attention=$((attention+1)); }  # needs a look, not a failure
 skip() { printf '  \033[2m–\033[0m %-28s %s\n' "$1" "${2:-skipped}"; }
 
+# Commands run with a time limit, so verify never hangs: a new binary's first
+# launch can sit in macOS's security scan for minutes (claude is ~250 MB), and a
+# wedged docker or colima daemon can block forever. Exit status 142 = timed out.
+# The command gets its own process group, and the whole group is killed: wrapper
+# scripts (az, gcloud) leave children that would otherwise keep the pipe open.
+VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-60}"
+limited() {
+  perl -e '
+    my $t = shift; my $pid = fork // die "fork: $!";
+    if (!$pid) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", -$pid; exit 142 }; alarm $t;
+    waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' "$VERIFY_TIMEOUT" "$@"
+}
+slow() { note "$1" "no answer in ${VERIFY_TIMEOUT}s; a first launch can be slow while macOS scans it. Rerun: dot verify"; }
+
 # check <name> [version-command...]
 check() {
   local name="$1"; shift
   if command -v "$name" >/dev/null 2>&1; then
-    local v=""
-    if (( $# )); then v="$("$@" 2>/dev/null | head -1 || true)"; fi
-    ok "$name" "$v"
+    local v="" rc=0
+    if (( $# )); then v="$(limited "$@" 2>/dev/null | head -1)" || rc=$?; fi
+    if (( rc == 142 )); then slow "$name"; else ok "$name" "$v"; fi
   else
     bad "$name"
   fi
@@ -31,9 +47,10 @@ check() {
 
 # check_mise <tool> <version-args...>: installed by mise, run through mise's own path.
 check_mise() {
-  local name="$1" bin; shift
+  local name="$1" bin v rc=0; shift
   if bin="$(mise which "$name" 2>/dev/null)"; then
-    ok "$name" "$("$bin" "$@" 2>&1 | head -1 || true)"
+    v="$(limited "$bin" "$@" 2>&1 | head -1)" || rc=$?
+    if (( rc == 142 )); then slow "$name"; else ok "$name" "$v"; fi
   else
     bad "$name" "run: mise install"
   fi
@@ -74,9 +91,9 @@ check colima colima version
 check docker docker --version
 if docker compose version >/dev/null 2>&1; then ok "docker compose" "$(docker compose version --short 2>/dev/null)"; else bad "docker compose" "plugin not found: ./bootstrap.sh --only docker"; fi
 if docker buildx version >/dev/null 2>&1; then ok "docker buildx"; else bad "docker buildx" "plugin not found: ./bootstrap.sh --only docker"; fi
-if colima status >/dev/null 2>&1; then
+if limited colima status >/dev/null 2>&1; then
   ok "colima status" "running"
-  if docker info >/dev/null 2>&1; then ok "docker daemon" "reachable"; else bad "docker daemon" "unreachable (docker context use colima)"; fi
+  if limited docker info >/dev/null 2>&1; then ok "docker daemon" "reachable"; else bad "docker daemon" "unreachable (docker context use colima)"; fi
 else
   note "colima status" "stopped: colima start   (autostart: brew services start colima)"
 fi
@@ -127,6 +144,13 @@ if [[ -f "$HOME/Library/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf" ]]; then ok
 printf '\nAI agents\n'
 check claude claude --version
 check codex codex --version
+for t in claude codex; do
+  p="$(command -v "$t" 2>/dev/null || true)"
+  r="$(readlink "$p" 2>/dev/null || true)"
+  if [[ -n "$p" && ( "$p" != /opt/homebrew/* || "$r" == *node_modules* ) ]]; then
+    note "$t source" "$p${r:+ -> $r}: not the Homebrew cask, so dot update won't upgrade it"
+  fi
+done
 check_agent_file "$HOME/.claude/CLAUDE.md"
 check_agent_file "$HOME/.codex/AGENTS.md"
 # shellcheck disable=SC2088  # "~" is a display label here
