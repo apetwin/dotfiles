@@ -90,8 +90,20 @@ jobs:
         timeout-minutes: 4
         run: |
           cat > ~/.zshrc.local <<'EOF'
-          q() { local r; print -n "\e]$1;?\a" >/dev/tty; read -rs -t 3 -d $'\a' r </dev/tty; r=${r##*;}; print -r -- ${r%%$'\e'*}; }
-          print -r -- "profile=$ITERM_PROFILE term=$TERM_PROGRAM shell=$ZSH_VERSION bg=$(q 11) fg=$(q 10) ansi2=$(q '4;2') ansi4=$(q '4;4')" > ~/iterm-probe.txt
+          print -r -- "profile=$ITERM_PROFILE term=$TERM_PROGRAM shell=$ZSH_VERSION" > ~/iterm-probe.txt
+          q() {
+            local r= c
+            print -n "\e]$1;?\a" >/dev/tty
+            # read -k puts the tty in raw mode; -t bounds every byte. iTerm2 ends replies with ST (ESC \).
+            while read -s -t 2 -k 1 c </dev/tty; do
+              [[ $c == $'\a' ]] && break
+              r+=$c
+              [[ $r == *$'\e\\' ]] && break
+            done
+            r=${r##*;}; REPLY=${r%%$'\e'*}
+          }
+          q 11; bg=$REPLY; q 10; fg=$REPLY; q '4;2'; a2=$REPLY; q '4;4'; a4=$REPLY
+          print -r -- "bg=$bg fg=$fg ansi2=$a2 ansi4=$a4" > ~/iterm-colors.txt
           EOF
           # Stands in for clicking "Open" in Gatekeeper's one-time "downloaded from
           # the Internet" dialog, which nobody can answer on a hosted runner.
@@ -100,7 +112,9 @@ jobs:
           for _ in $(seq 1 90); do [[ -s ~/iterm-probe.txt ]] && break; sleep 2; done
           cat ~/iterm-probe.txt
           grep -q '^profile=Dotfiles term=iTerm.app' ~/iterm-probe.txt
-          python3 - ~/iterm-probe.txt config/iterm2/dotfiles.json <<'EOF'
+          for _ in $(seq 1 30); do [[ -s ~/iterm-colors.txt ]] && break; sleep 1; done
+          cat ~/iterm-colors.txt
+          python3 - ~/iterm-colors.txt config/iterm2/dotfiles.json <<'EOF'
           import json, re, sys
           probe = dict(kv.split("=", 1) for kv in open(sys.argv[1]).read().split())
           prof = json.load(open(sys.argv[2]))["Profiles"][0]
