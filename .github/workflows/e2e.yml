@@ -48,8 +48,18 @@ jobs:
           brew uninstall --cask azure-cli session-manager-plugin
           brew uninstall --formula --ignore-dependencies gh jq yq wget libpq
 
+      # A plain file where a cask links its binary aborts the cask install
+      # ("already a Binary"). Bootstrap must move it aside, not fail.
+      - name: Plant a hand-copied tflint in /opt/homebrew/bin
+        run: printf '#!/bin/sh\necho stray\n' > /opt/homebrew/bin/tflint && chmod +x /opt/homebrew/bin/tflint
+
       - name: "bootstrap, real install (no Colima VM: hosted runners lack nested virtualization)"
         run: ./bootstrap.sh --yes --skip colima --with k8s-local,java,ai-extra,db-gui
+
+      - name: The hand-copied tflint went to the backup dir; the cask's link replaced it
+        run: |
+          readlink /opt/homebrew/bin/tflint | grep -q '/Caskroom/tflint/'
+          grep -q 'echo stray' ~/.local/state/bootstrap/backup/*/opt/homebrew/bin/tflint
 
       # The runner account's login shell is bash; bootstrap warned (non-interactive).
       - name: Stand in for accepting bootstrap's "switch to /bin/zsh" prompt
