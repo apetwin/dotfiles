@@ -1,0 +1,5 @@
+# Component languages: global language runtimes (linked by bootstrap while languages is selected).
+[tools]
+python = "3.13"
+node = "lts"
+go = "latest"

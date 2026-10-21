@@ -9,9 +9,12 @@ usage() {
 Usage: dot <command> [args]
   update [flags]     git pull --ff-only, then bootstrap.sh --upgrade [flags]
   check              report pending updates (repo, Homebrew, mise); installs nothing
-  verify [modules]   post-install checks (default: the enabled modules)
+  verify [comps]     post-install checks (default: the selected components)
+  select [flags]     pick components in a checklist, then run bootstrap
   bootstrap [flags]  run bootstrap.sh (see: dot bootstrap --help)
-  modules            list the enabled modules
+  modules            list the selected components
+  brewfile           print the Brewfile for the selected components, e.g.
+                     dot brewfile | brew bundle cleanup --file=-   (lists extras)
   path               print the repo path, e.g. cd "$(dot path)"
 USAGE
 }
@@ -29,8 +32,14 @@ case "$cmd" in
     exec "$REPO/bootstrap.sh" --upgrade "$@" ;;
   check)     exec "$REPO/scripts/check-updates.sh" "$@" ;;
   verify)    exec "$REPO/scripts/verify.sh" "$@" ;;
+  select)    exec "$REPO/bootstrap.sh" --select "$@" ;;
   bootstrap) exec "$REPO/bootstrap.sh" "$@" ;;
   modules)   exec "$REPO/bootstrap.sh" --print-modules ;;
+  brewfile)
+    cat "$REPO/Brewfile"
+    while IFS= read -r m; do
+      if [[ -f "$REPO/brewfiles/${m}.Brewfile" ]]; then cat "$REPO/brewfiles/${m}.Brewfile"; fi
+    done < <("$REPO/bootstrap.sh" --print-modules) ;;
   path)      echo "$REPO" ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 2 ;;

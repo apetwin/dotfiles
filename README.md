@@ -10,7 +10,7 @@ manages runtimes, Colima runs containers, and no secret ever touches this repo.
 ```bash
 git clone https://github.com/apetwin/dotfiles.git ~/dotfiles && cd ~/dotfiles
 ./bootstrap.sh --dry-run          # see what would change
-./bootstrap.sh                    # ~15 min on a fresh machine
+./bootstrap.sh                    # a checklist picks components first; ~15 min on a fresh machine
 exec zsh                          # or open iTerm2: the "Dotfiles" profile is the default
 dot verify                        # re-run any time
 ```
@@ -28,20 +28,20 @@ lock).
 bootstrap.sh              orchestrator: preflight → brew → bundle → dotfiles → ssh → mise → docker
                           → colima → cloud → iterm2 → ai → maintenance → macos-defaults → cleanup → verify
 bin/dot                   entry point, linked to ~/.local/bin/dot (update / check / verify / …)
-Brewfile                  core packages (brew bundle)
-brewfiles/<module>.Brewfile   optional modules
+Brewfile                  the core component (always installed)
+brewfiles/<component>.Brewfile  every other component (see Components)
 config/zsh/               zshenv, zprofile, zshrc + conf.d/*.zsh (loaded in order)
 config/starship.toml      prompt (Tokyo Night)
 config/iterm2/            Dynamic Profile: font, colors, Option-as-Esc+, notifications
 config/agents/AGENTS.md   global instructions shared by Claude Code and Codex
 config/codex/config.toml  Codex starting config (copied once, then Codex owns it)
 config/git/               config, ignore, local.example (identity is copied, never committed)
-config/mise/config.toml   global runtime versions
+config/mise/config.toml   mise settings; global runtimes in conf.d/<component>.toml (iac, languages)
 config/ssh/config         no keys; private hosts go in ~/.ssh/config.d/*.conf
 scripts/verify.sh         post-install checks
 scripts/check-updates.sh  pending-update report (weekly LaunchAgent, `dot check`)
 scripts/check-brewfiles.sh  upstream drift check for every Brewfile entry (CI)
-scripts/macos-defaults.sh user-scope preferences (opt-in module)
+scripts/macos-defaults.sh user-scope preferences (macos-defaults component)
 .github/                  CI (lint, Brewfile drift, dry run) and Dependabot
 ```
 
@@ -57,20 +57,60 @@ formula of the same name is uninstalled.
 
 | Flag | Effect |
 |---|---|
+| `--select` | Show the component checklist, then run (`dot select`). The first interactive run shows it anyway |
 | `--dry-run` | Print every command; run `brew bundle check` instead of installing. Read-only |
 | `--yes` | Skip confirmations. Never generates a passphrase-less SSH key |
 | `--upgrade` | Also upgrade Brewfile packages and mise runtimes, then `brew cleanup` (`dot update` uses this) |
-| `--with a,b` / `--without a,b` | Toggle modules. The choice is saved to `~/.config/dotfiles/modules` |
+| `--with a,b` / `--without a,b` | Select or unselect components without the checklist. Saved to `~/.config/dotfiles/modules` |
 | `--only STEP` | Run preflight plus one step (`bundle`, `dotfiles`, `iterm2`, `ai`, …) |
 | `--skip STEP,STEP` | Leave steps out, e.g. `--skip colima` where no VM can run |
-| `--list-modules` | Show modules and their defaults |
-| `--print-modules` | Print the enabled modules (used by `dot verify` and `dot check`) |
+| `--list-modules` | Show every component: tier, and whether it is selected |
+| `--print-modules` | Print the selected components (used by `dot verify` and `dot check`) |
 
-Modules: `eks` and `maintenance` (on by default), `k8s-local`, `java`,
-`ai-extra`, `db-gui`, `net-deep`, `macos-defaults`. Details are in each
-`brewfiles/*.Brewfile` header. Saved choices beat defaults, so a later run
-without flags keeps the same set. A module added to the repo later starts at
-its default.
+## Components
+
+Everything bootstrap installs belongs to a component. The first interactive
+run opens a checklist (`dot select` reopens it): arrow keys or `j`/`k` move,
+space toggles, `a` selects all, `n` none, `d` the defaults, Enter continues and
+`q` quits without changes. `--yes` and non-interactive runs skip it and use the
+saved choices, or the defaults.
+
+| Category | Component | Tier | What |
+|---|---|---|---|
+| Basics | `core` | required | zsh plugins, starship, fzf, zoxide, direnv, mise, git, gh, delta, neovim, jq, ripgrep, fd, bat, eza, curl, openssl |
+| | `iterm2` | recommended | iTerm2, the Dotfiles profile, JetBrains Mono Nerd Font |
+| | `code-checks` | recommended | pre-commit, gitleaks, shellcheck, shfmt |
+| Cloud | `aws` | recommended | awscli, Session Manager plugin, granted |
+| | `eks` | recommended | eksctl (needs `aws`, `kubernetes`) |
+| | `gcp` | recommended | gcloud, GKE auth plugin |
+| | `azure` | recommended | az |
+| Containers & Kubernetes | `containers` | recommended | Colima, docker, compose, buildx, credential helper, trivy |
+| | `kubernetes` | recommended | kubectl, helm, k9s, kubectx, kustomize, stern, argocd |
+| | `k8s-local` | optional | kind, krew, kubeconform (needs `containers`, `kubernetes`) |
+| IaC & languages | `iac` | recommended | terraform, opentofu, terragrunt (mise); tflint, terraform-docs, sops, age |
+| | `languages` | recommended | python, node, go (mise); uv |
+| | `java` | optional | Temurin 21 |
+| AI | `ai` | recommended | Claude Code, Codex, shared agent instructions |
+| | `ai-extra` | optional | OpenCode, Ollama |
+| Apps & system | `editors` | recommended | VS Code |
+| | `toolbox` | recommended | yq, httpie, psql, btop, mtr, nmap, doggo, watch, tree, wget |
+| | `db-gui` | optional | pgcli, DBeaver |
+| | `net-deep` | optional | Wireshark, Tailscale (privileged helper, system extension) |
+| | `raycast` | recommended | Raycast |
+| | `maintenance` | recommended | weekly update check with a macOS notification |
+| | `macos-defaults` | optional | Finder, Dock and keyboard preferences (user scope) |
+
+`core` is what the shell, git and bootstrap configs rely on, so it can't be
+unselected. Recommended components start selected, optional ones don't.
+Selecting a component selects what it needs; unselecting one unselects what
+needs it. Each step, `dot verify` check and "next steps" line covers only the
+selected components.
+
+Unselecting stops bootstrap from managing a component: it is no longer
+installed, upgraded or checked, and its mise runtimes are no longer global
+defaults. Nothing is uninstalled; the run prints the `brew uninstall` command
+for what is still there. Saved choices beat defaults, and a component added to
+the repo later starts at its default.
 
 ## Keeping it current
 
@@ -78,7 +118,7 @@ its default.
 |---|---|
 | Everything, on demand | `dot update`: `git pull --ff-only` (skipped when the repo has local changes), then `bootstrap.sh --upgrade`. New Brewfile entries get installed, listed packages and casks (Claude Code and Codex included) and mise runtimes get upgraded, then `brew cleanup` |
 | What's pending | `dot check`: new repo commits, outdated Homebrew packages, unsatisfied Brewfiles, outdated mise runtimes. Installs nothing |
-| Weekly reminder | `maintenance` module: a user LaunchAgent (`local.dotfiles.check`) runs `dot check` on Mondays at 10:00 and posts a macOS notification when something is pending. Log: `~/.local/state/bootstrap/check.log`. Remove it with `./bootstrap.sh --without maintenance` |
+| Weekly reminder | `maintenance` component: a user LaunchAgent (`local.dotfiles.check`) runs `dot check` on Mondays at 10:00 and posts a macOS notification when something is pending. Log: `~/.local/state/bootstrap/check.log`. Remove it with `./bootstrap.sh --without maintenance` |
 | Upstream drift | CI runs `scripts/check-brewfiles.sh` weekly. It fails when a formula or cask was removed, renamed, deprecated or disabled, moved from formula to cask (as `azure-cli` did in 2026-10), or when a third-party entry lacks `trusted: true`. Names are resolved against the official repos, as on a fresh Mac |
 | Real install | `.github/workflows/e2e.yml` runs `bootstrap.sh --yes --skip colima` on a hosted macOS runner (a Mac these dotfiles never touched): `dot verify` must pass, a second run must change nothing, a signed commit must verify, and an iTerm2 screenshot is attached. Runs when the install changes, monthly, or on demand (~20-30 macOS minutes) |
 | Repo tooling | Dependabot bumps the SHA-pinned GitHub Actions; `pre-commit autoupdate` bumps hook revs |
@@ -152,11 +192,11 @@ The script never uses `sudo` itself. Three things prompt for a password:
   is downloaded to a temp file, its SHA-256 printed, and it is shown in your
   pager before you confirm. Set `HOMEBREW_INSTALLER_SHA256=<sha>` to make this
   non-interactive.
-- **`net-deep` module** — Wireshark's ChmodBPF helper and Tailscale's network
+- **`net-deep` component** — Wireshark's ChmodBPF helper and Tailscale's network
   extension.
 
 No Gatekeeper, firewall, FileVault, SIP, or Privacy & Security setting is
-touched. The `macos-defaults` module writes only Finder/Dock/keyboard
+touched. The `macos-defaults` component writes only Finder/Dock/keyboard
 preferences in your user domain and prints each `defaults write` as it runs.
 The maintenance LaunchAgent is per-user (`~/Library/LaunchAgents`) and only
 reads.
@@ -189,7 +229,9 @@ git-ignored. Encrypted-at-rest files use `sops` + `age`.
   completions (`kubectl`, `helm`, `az`, `codex`, …), which compinit loads on first
   Tab. Nothing is git-cloned at shell level, so there is nothing to SHA-pin.
 - **mise replaces tfswitch/tfenv/pyenv/nvm.** Global defaults in
-  `config/mise/config.toml`; per repo, `.mise.toml` or a legacy
+  `config/mise/conf.d/` (`iac.toml`, `languages.toml`), linked into
+  `~/.config/mise/conf.d/` while their component is selected;
+  `mise use -g` pins land in `config/mise/config.toml` and win. Per repo, `.mise.toml` or a legacy
   `.terraform-version` wins. `mise use terraform@1.9` in a repo is the new
   `tfswitch`. Terraform and OpenTofu are both installed; `tf` aliases Terraform.
   `CHECKPOINT_DISABLE=1` stops HashiCorp tools from calling home.
@@ -222,8 +264,8 @@ git-ignored. Encrypted-at-rest files use `sops` + `age`.
 ## Verification
 
 ```bash
-dot verify                       # all checks for the enabled modules (✘ fails, ! needs a look)
-brew bundle check --file=Brewfile
+dot verify                       # checks for the selected components (✘ fails, ! needs a look)
+dot brewfile | brew bundle check --file=-
 mise doctor
 colima status && docker run --rm hello-world
 git log --show-signature -1      # after your first signed commit
@@ -235,7 +277,7 @@ git log --show-signature -1      # after your first signed commit
 dot update                          # pull + install/upgrade everything this repo manages
 dot check                           # what's pending, without changing anything
 brewup                              # alias: brew update && upgrade && cleanup (all of Homebrew)
-brew bundle cleanup --file=Brewfile # list packages not in the Brewfile (--force to remove)
+dot brewfile | brew bundle cleanup --file=-   # list packages no selected component installs
 pre-commit install                  # once per clone: shellcheck, gitleaks, JSON/TOML/YAML checks
 ```
 
@@ -243,9 +285,10 @@ pre-commit install                  # once per clone: shellcheck, gitleaks, JSON
 
 - **Dotfiles:** delete the symlinks and restore from
   `~/.local/state/bootstrap/backup/<timestamp>/`.
-- **Packages:** `brew bundle cleanup --file=Brewfile --force` removes anything
-  not listed; `brew uninstall <pkg>` / `brew uninstall --cask <app>` for
-  individual items. Runtimes: `mise uninstall <tool>@<version>` or
+- **Packages:** unselect the component (`dot select`), then remove what the run
+  lists with `brew uninstall`. `dot brewfile | brew bundle cleanup --file=- --force`
+  removes everything no selected component installs, apps you installed
+  yourself included: run it without `--force` first. Runtimes: `mise uninstall <tool>@<version>` or
   `rm -rf ~/.local/share/mise`.
 - **Colima:** `colima delete` removes the VM and all images/volumes.
 - **Update check:** `./bootstrap.sh --without maintenance` unloads and removes
@@ -258,7 +301,7 @@ pre-commit install                  # once per clone: shellcheck, gitleaks, JSON
   plugin sync: set `"syncClaudeAiPlugins": true` in `~/.claude/settings.json`
   (deleting the key just lets the next run add `false` back).
 - **macOS defaults:** `defaults delete <domain> <key>` for any key the
-  module printed.
+  component printed.
 - **SSH key:** `ssh-add -d ~/.ssh/id_ed25519 && rm ~/.ssh/id_ed25519*`, then
   remove it from GitHub.
 - **Everything:** Homebrew ships its own uninstaller in the same repo as the

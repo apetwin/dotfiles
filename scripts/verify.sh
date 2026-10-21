@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # verify.sh — post-install checks. Read-only; safe to run any time (`dot verify`).
-# Usage: scripts/verify.sh [enabled-module ...]   (default: the saved module set)
+# Usage: scripts/verify.sh [component ...]   (default: the saved selection)
 set -Eeuo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -x /opt/homebrew/bin/brew ]]; then eval "$(/opt/homebrew/bin/brew shellenv)"; fi
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1  # read-only checks
 if (( $# == 0 )); then
-  # shellcheck disable=SC2046  # module names never contain whitespace
+  # shellcheck disable=SC2046  # component names never contain whitespace
   set -- $("$REPO/bootstrap.sh" --print-modules)
 fi
 
@@ -66,55 +66,24 @@ check_agent_file() {
   else bad "$label" "missing: ./bootstrap.sh --only ai"; fi
 }
 
-printf '\nCore\n'
+# on <component>: true when it is selected (arguments, or the saved selection).
+SELECTED=" $* "
+on() { [[ "$SELECTED" == *" $1 "* ]]; }
+section() { printf '\n%s\n' "$1"; }
+
+section "Core"
 if [[ "$(uname -m)" == "arm64" ]]; then ok "arch" "arm64"; else bad "arch" "$(uname -m)"; fi
 check brew brew --version
 # /usr/bin/git (Xcode CLT) also exists; make sure Homebrew's git wins on PATH.
 if [[ "$(command -v git)" == /opt/homebrew/* ]]; then ok "git" "$(git --version)"; else bad "git" "Homebrew git not first on PATH: $(command -v git)"; fi
 check gh gh --version
+check delta delta --version
+check nvim nvim --version
 check starship starship --version
 check mise mise --version
-check uv uv --version
 check jq jq --version
 
-printf '\nCloud\n'
-check aws aws --version
-check session-manager-plugin session-manager-plugin --version
-check gcloud gcloud --version
-if [[ -x /opt/homebrew/share/google-cloud-sdk/bin/gke-gcloud-auth-plugin ]]; then ok "gke-gcloud-auth-plugin"; else bad "gke-gcloud-auth-plugin" "run: ./bootstrap.sh --only cloud"; fi
-check az az version --query '"azure-cli"' -o tsv
-check granted granted --version
-if command -v assume >/dev/null; then ok "assume"; else bad "assume" "granted install incomplete"; fi
-
-printf '\nContainers\n'
-check colima colima version
-check docker docker --version
-if docker compose version >/dev/null 2>&1; then ok "docker compose" "$(docker compose version --short 2>/dev/null)"; else bad "docker compose" "plugin not found: ./bootstrap.sh --only docker"; fi
-if docker buildx version >/dev/null 2>&1; then ok "docker buildx"; else bad "docker buildx" "plugin not found: ./bootstrap.sh --only docker"; fi
-if limited colima status >/dev/null 2>&1; then
-  ok "colima status" "running"
-  if limited docker info >/dev/null 2>&1; then ok "docker daemon" "reachable"; else bad "docker daemon" "unreachable (docker context use colima)"; fi
-else
-  note "colima status" "stopped: colima start   (autostart: brew services start colima)"
-fi
-
-printf '\nKubernetes\n'
-for t in kubectl helm k9s kubectx kustomize stern argocd; do check "$t"; done
-
-printf '\nIaC (mise-managed)\n'
-check_mise terraform version
-check_mise tofu version
-check_mise terragrunt --version
-check tflint tflint --version
-check terraform-docs terraform-docs --version
-check trivy trivy --version
-
-printf '\nLanguages (mise-managed)\n'
-check_mise python --version
-check_mise node --version
-check_mise go version
-
-printf '\nShell & dotfiles\n'
+section "Shell & dotfiles"
 login_shell="$(dscl . -read "/Users/${USER}" UserShell 2>/dev/null | awk '{print $2}')"
 if [[ "$login_shell" == */zsh ]]; then ok "login shell" "$login_shell"; else bad "login shell" "${login_shell:-unknown}: chsh -s /bin/zsh"; fi
 for f in .zshenv .zprofile .zshrc .config/zsh/conf.d .config/starship.toml .config/git/config .config/git/ignore .config/mise/config.toml .ssh/config .local/bin/dot; do
@@ -140,38 +109,134 @@ else
   bad "allowed_signers" "no entry for this key and email: ./bootstrap.sh --only ssh"
 fi
 
-printf '\nTerminal\n'
-check_app iTerm
-if [[ -L "$HOME/Library/Application Support/iTerm2/DynamicProfiles/dotfiles.json" ]]; then ok "iTerm2 profile" "Dotfiles"; else bad "iTerm2 profile" "run: ./bootstrap.sh --only iterm2"; fi
-if [[ "$(defaults read com.googlecode.iterm2 "Default Bookmark Guid" 2>/dev/null || true)" == "62F7D742-CDAC-4EB4-B434-560CEDB38ADB" ]]; then
-  ok "iTerm2 default profile" "Dotfiles"
-else
-  note "iTerm2 default profile" "not Dotfiles (Settings > Profiles > Other Actions > Set as Default)"
-fi
-if [[ -f "$HOME/Library/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf" ]]; then ok "Nerd Font" "JetBrainsMono NFM"; else bad "Nerd Font" "font-jetbrains-mono-nerd-font missing"; fi
-
-printf '\nAI agents\n'
-check claude claude --version
-check codex codex --version
-for t in claude codex; do
-  p="$(command -v "$t" 2>/dev/null || true)"
-  r="$(readlink "$p" 2>/dev/null || true)"
-  if [[ -n "$p" && ( "$p" != /opt/homebrew/* || "$r" == *node_modules* ) ]]; then
-    note "$t source" "$p${r:+ -> $r}: not the Homebrew cask, so dot update won't upgrade it"
+if on iterm2; then
+  section "Terminal"
+  check_app iTerm
+  if [[ -L "$HOME/Library/Application Support/iTerm2/DynamicProfiles/dotfiles.json" ]]; then ok "iTerm2 profile" "Dotfiles"; else bad "iTerm2 profile" "run: ./bootstrap.sh --only iterm2"; fi
+  if [[ "$(defaults read com.googlecode.iterm2 "Default Bookmark Guid" 2>/dev/null || true)" == "62F7D742-CDAC-4EB4-B434-560CEDB38ADB" ]]; then
+    ok "iTerm2 default profile" "Dotfiles"
+  else
+    note "iTerm2 default profile" "not Dotfiles (Settings > Profiles > Other Actions > Set as Default)"
   fi
-done
-check_agent_file "$HOME/.claude/CLAUDE.md"
-check_agent_file "$HOME/.codex/AGENTS.md"
-# shellcheck disable=SC2088  # "~" is a display label here
-if [[ -f "$HOME/.codex/config.toml" ]]; then ok "~/.codex/config.toml" "present"; else bad "~/.codex/config.toml" "run: ./bootstrap.sh --only ai"; fi
-sync="$(jq -r 'if has("syncClaudeAiPlugins") then .syncClaudeAiPlugins else "unset" end' "$HOME/.claude/settings.json" 2>/dev/null || true)"
-case "$sync" in
-  false) ok "claude.ai plugin sync" "off" ;;
-  unset|"") bad "claude.ai plugin sync" "on by default: ./bootstrap.sh --only ai" ;;
-  *)     ok "claude.ai plugin sync" "on (syncClaudeAiPlugins: ${sync} in ~/.claude/settings.json)" ;;
-esac
+  if [[ -f "$HOME/Library/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf" ]]; then ok "Nerd Font" "JetBrainsMono NFM"; else bad "Nerd Font" "font-jetbrains-mono-nerd-font missing"; fi
+fi
 
-printf '\nHomebrew bundle\n'
+if on code-checks; then
+  section "Code checks"
+  check pre-commit pre-commit --version
+  check gitleaks gitleaks version
+  check shellcheck shellcheck --version
+  check shfmt shfmt --version
+fi
+
+if on aws || on gcp || on azure; then
+  section "Cloud"
+  if on aws; then
+    check aws aws --version
+    check session-manager-plugin session-manager-plugin --version
+    check granted granted --version
+    if command -v assume >/dev/null; then ok "assume"; else bad "assume" "granted install incomplete"; fi
+    if [[ -f "$HOME/.aws/credentials" ]]; then bad "aws credentials file" "static keys present; prefer SSO"; else ok "aws credentials file" "absent (SSO only)"; fi
+  fi
+  if on eks; then check eksctl eksctl version; fi
+  if on gcp; then
+    check gcloud gcloud --version
+    if [[ -x /opt/homebrew/share/google-cloud-sdk/bin/gke-gcloud-auth-plugin ]]; then ok "gke-gcloud-auth-plugin"; else bad "gke-gcloud-auth-plugin" "run: ./bootstrap.sh --only cloud"; fi
+  fi
+  if on azure; then check az az version --query '"azure-cli"' -o tsv; fi
+fi
+
+if on containers; then
+  section "Containers"
+  check colima colima version
+  check docker docker --version
+  if docker compose version >/dev/null 2>&1; then ok "docker compose" "$(docker compose version --short 2>/dev/null)"; else bad "docker compose" "plugin not found: ./bootstrap.sh --only docker"; fi
+  if docker buildx version >/dev/null 2>&1; then ok "docker buildx"; else bad "docker buildx" "plugin not found: ./bootstrap.sh --only docker"; fi
+  check trivy trivy --version
+  if limited colima status >/dev/null 2>&1; then
+    ok "colima status" "running"
+    if limited docker info >/dev/null 2>&1; then ok "docker daemon" "reachable"; else bad "docker daemon" "unreachable (docker context use colima)"; fi
+  else
+    note "colima status" "stopped: colima start   (autostart: brew services start colima)"
+  fi
+fi
+
+if on kubernetes; then
+  section "Kubernetes"
+  for t in kubectl helm k9s kubectx kustomize stern argocd; do check "$t"; done
+  if on k8s-local; then check kind; check kubectl-krew; check kubeconform; fi
+fi
+
+if on iac; then
+  section "IaC (terraform, tofu, terragrunt from mise)"
+  check_mise terraform version
+  check_mise tofu version
+  check_mise terragrunt --version
+  check tflint tflint --version
+  check terraform-docs terraform-docs --version
+  check sops sops --version --disable-version-check  # plain --version checks online for updates
+  check age age --version
+fi
+
+if on languages || on java; then
+  section "Languages"
+  if on languages; then
+    check_mise python --version
+    check_mise node --version
+    check_mise go version
+    check uv uv --version
+  fi
+  # /usr/bin/java is a stub that exists without any JDK; ask java_home instead.
+  if on java; then
+    if v="$(/usr/libexec/java_home -v 21 2>/dev/null)"; then ok "JDK 21" "$v"; else bad "JDK 21" "temurin@21 missing"; fi
+  fi
+fi
+
+if on ai || on ai-extra; then
+  section "AI agents"
+fi
+if on ai; then
+  check claude claude --version
+  check codex codex --version
+  for t in claude codex; do
+    p="$(command -v "$t" 2>/dev/null || true)"
+    r="$(readlink "$p" 2>/dev/null || true)"
+    if [[ -n "$p" && ( "$p" != /opt/homebrew/* || "$r" == *node_modules* ) ]]; then
+      note "$t source" "$p${r:+ -> $r}: not the Homebrew cask, so dot update won't upgrade it"
+    fi
+  done
+  check_agent_file "$HOME/.claude/CLAUDE.md"
+  check_agent_file "$HOME/.codex/AGENTS.md"
+  # shellcheck disable=SC2088  # "~" is a display label here
+  if [[ -f "$HOME/.codex/config.toml" ]]; then ok "~/.codex/config.toml" "present"; else bad "~/.codex/config.toml" "run: ./bootstrap.sh --only ai"; fi
+  sync="$(jq -r 'if has("syncClaudeAiPlugins") then .syncClaudeAiPlugins else "unset" end' "$HOME/.claude/settings.json" 2>/dev/null || true)"
+  case "$sync" in
+    false) ok "claude.ai plugin sync" "off" ;;
+    unset|"") bad "claude.ai plugin sync" "on by default: ./bootstrap.sh --only ai" ;;
+    *)     ok "claude.ai plugin sync" "on (syncClaudeAiPlugins: ${sync} in ~/.claude/settings.json)" ;;
+  esac
+fi
+if on ai-extra; then check opencode opencode --version; check ollama; fi
+
+if on editors || on toolbox || on db-gui || on net-deep || on raycast; then
+  section "Apps & tools"
+  if on editors; then check_app "Visual Studio Code"; fi
+  if on toolbox; then for t in http yq btop mtr nmap doggo watch tree wget; do check "$t"; done; fi
+  if on db-gui; then check pgcli; check_app DBeaver; fi
+  if on net-deep; then check_app Wireshark; check_app Tailscale; fi
+  if on raycast; then check_app Raycast; fi
+fi
+
+if on maintenance; then
+  section "Update check"
+  if launchctl print "gui/$(id -u)/local.dotfiles.check" >/dev/null 2>&1; then
+    ok "update check agent" "loaded (Mondays 10:00)"
+  else
+    bad "update check agent" "not loaded: ./bootstrap.sh --only maintenance"
+  fi
+fi
+
+section "Homebrew bundle"
 installed_formulae="$(brew list --formula -1 2>/dev/null || true)"
 for bf in "$REPO/Brewfile" "$@"; do
   [[ "$bf" == /* ]] || bf="$REPO/brewfiles/${bf}.Brewfile"
@@ -181,31 +246,6 @@ for bf in "$REPO/Brewfile" "$@"; do
   while IFS= read -r c; do
     if grep -qxF "$c" <<<"$installed_formulae"; then bad "$c" "old formula shadows the cask: dot update"; fi
   done < <(sed -nE 's/^cask "([^"]*\/)?([^"/]+)".*/\2/p' "$bf")
-done
-
-printf '\nSecurity posture\n'
-if [[ -f "$HOME/.aws/credentials" ]]; then bad "aws credentials file" "static keys present; prefer SSO"; else ok "aws credentials file" "absent (SSO only)"; fi
-check gitleaks gitleaks version
-
-for MODULE in "$@"; do
-  printf '\nModule: %s\n' "$MODULE"
-  case "$MODULE" in
-    eks)        check eksctl eksctl version ;;
-    k8s-local)  check kind; check kubectl-krew; check kubeconform ;;
-    # /usr/bin/java is a stub that exists without any JDK; ask java_home instead.
-    java)       if v="$(/usr/libexec/java_home -v 21 2>/dev/null)"; then ok "JDK 21" "$v"; else bad "JDK 21" "temurin@21 missing"; fi ;;
-    ai-extra)   check opencode opencode --version; check ollama ;;
-    db-gui)     check pgcli; check_app DBeaver ;;
-    net-deep)   check_app Wireshark; check_app Tailscale ;;
-    maintenance)
-      if launchctl print "gui/$(id -u)/local.dotfiles.check" >/dev/null 2>&1; then
-        ok "update check agent" "loaded (Mondays 10:00)"
-      else
-        bad "update check agent" "not loaded: ./bootstrap.sh --only maintenance"
-      fi ;;
-    macos-defaults) skip "macos-defaults" "nothing to verify" ;;
-    *)          skip "$MODULE" "unknown module" ;;
-  esac
 done
 
 printf '\n%d passed, %d failed, %d need attention\n' "$pass" "$fail" "$attention"

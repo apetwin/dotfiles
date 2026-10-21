@@ -1,0 +1,5 @@
+# Component iac: global IaC runtimes (linked by bootstrap while iac is selected).
+[tools]
+terraform = "latest"
+opentofu = "latest"
+terragrunt = "latest"

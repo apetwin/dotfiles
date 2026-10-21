@@ -1,2 +1,2 @@
-# Module: eks — Amazon EKS tooling
+# Component: eks — Amazon EKS tooling
 brew "eksctl"

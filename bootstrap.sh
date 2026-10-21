@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # bootstrap.sh — idempotent macOS (Apple Silicon) workstation setup.
-# See README.md for design notes, module descriptions, and rollback.
+# See README.md for design notes, component descriptions, and rollback.
 # Runs under macOS /bin/bash 3.2: no mapfile, associative arrays or ${x,,}.
 #
 # Usage:
@@ -23,24 +23,43 @@ readonly STATE_DIR="${HOME}/.local/state/bootstrap"
 readonly BACKUP_DIR="${STATE_DIR}/backup/${RUN_TS}"
 readonly LOG_FILE="${STATE_DIR}/bootstrap-${RUN_TS}.log"
 readonly LOCK_FILE="${STATE_DIR}/bootstrap.lock"
-# Module choices persist so reruns, `dot update` and `dot verify` see the same set.
+# Component choices persist so reruns, `dot update` and `dot verify` see the same set.
 readonly MODULES_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/dotfiles/modules"
 readonly ITERM_PROFILE_GUID="62F7D742-CDAC-4EB4-B434-560CEDB38ADB"  # config/iterm2/dotfiles.json
 readonly CHECK_AGENT_LABEL="local.dotfiles.check"
 
-# Optional modules. Format: name|default(on/off)|description
-readonly MODULES_SPEC=(
-  "eks|on|EKS tooling (eksctl)"
-  "k8s-local|off|Local clusters and validation (kind, krew, kubeconform)"
-  "java|off|Java runtime via Homebrew (Temurin 21)"
-  "ai-extra|off|More agents and local models (OpenCode, Ollama)"
-  "db-gui|off|Database clients (pgcli, DBeaver)"
-  "net-deep|off|Wireshark, Tailscale (privileged helpers / system extension)"
-  "maintenance|on|Weekly update check with a macOS notification (LaunchAgent)"
-  "macos-defaults|off|User-scope Finder/Dock/keyboard preferences (no security settings)"
+# Components, picked in the checklist (--select) or with --with/--without.
+# Format: name|tier|category|needs|label|description
+#   tier:  required (always on), recommended (on by default), optional (off by default)
+#   needs: components it can't work without; selecting it selects them too.
+# Packages: Brewfile (core) or brewfiles/<name>.Brewfile. mise runtimes:
+# config/mise/conf.d/<name>.toml. Choices are saved in MODULES_FILE.
+readonly COMPONENTS=(
+  "core|required|Basics||Core shell|zsh plugins, starship, fzf, zoxide, mise, git, gh, delta, neovim, jq, ripgrep, fd, bat, eza"
+  "iterm2|recommended|Basics||iTerm2 + font|Dotfiles profile, JetBrains Mono Nerd Font"
+  "code-checks|recommended|Basics||Code checks|pre-commit, gitleaks, shellcheck, shfmt"
+  "aws|recommended|Cloud||AWS|awscli, Session Manager plugin, granted"
+  "eks|recommended|Cloud|aws,kubernetes|EKS|eksctl"
+  "gcp|recommended|Cloud||Google Cloud|gcloud, GKE auth plugin"
+  "azure|recommended|Cloud||Azure|az"
+  "containers|recommended|Containers & Kubernetes||Containers|Colima, docker, compose, buildx, trivy"
+  "kubernetes|recommended|Containers & Kubernetes||Kubernetes|kubectl, helm, k9s, kubectx, kustomize, stern, argocd"
+  "k8s-local|optional|Containers & Kubernetes|containers,kubernetes|Local clusters|kind, krew, kubeconform"
+  "iac|recommended|IaC & languages||IaC|terraform, tofu, terragrunt (mise), tflint, terraform-docs, sops, age"
+  "languages|recommended|IaC & languages||Languages|python, node, go (mise), uv"
+  "java|optional|IaC & languages||Java|Temurin 21"
+  "ai|recommended|AI||AI agents|Claude Code, Codex"
+  "ai-extra|optional|AI||More AI|OpenCode, Ollama"
+  "editors|recommended|Apps & system||Editors|VS Code"
+  "toolbox|recommended|Apps & system||CLI toolbox|yq, httpie, psql, btop, mtr, nmap, doggo, watch, tree, wget"
+  "db-gui|optional|Apps & system||Databases|pgcli, DBeaver"
+  "net-deep|optional|Apps & system||Network deep|Wireshark, Tailscale (privileged helper, system extension)"
+  "raycast|recommended|Apps & system||Raycast|launcher"
+  "maintenance|recommended|Apps & system||Update check|weekly check with a macOS notification"
+  "macos-defaults|optional|Apps & system||macOS defaults|Finder, Dock, keyboard preferences (user scope)"
 )
 
-# Every step is idempotent; module steps and cleanup skip themselves when off.
+# Every step is idempotent; component steps and cleanup skip themselves when unselected.
 readonly STEPS=(preflight brew bundle dotfiles ssh mise docker colima cloud iterm2 ai maintenance macos_defaults cleanup verify)
 
 # ---------------------------------------------------------------------------
@@ -50,11 +69,16 @@ DRY_RUN=0
 ASSUME_YES=0
 UPGRADE=0
 PRINT_MODULES=0
+SHOW_HELP=0
+SELECT=0
 ONLY_STEP=""
 SKIP_STEPS=""
 WITH_MODULES=""
 WITHOUT_MODULES=""
 declare -a ENABLED_MODULES=()
+# Parsed COMPONENTS, one entry per component; C_ON is the selection (1/0) and
+# C_PREV the selection this run started from (saved choice or default).
+declare -a C_NAME=() C_TIER=() C_CAT=() C_NEEDS=() C_LABEL=() C_DESC=() C_ON=() C_PREV=()
 
 # ---------------------------------------------------------------------------
 # Logging and error handling
@@ -113,29 +137,32 @@ confirm() {
 usage() {
   cat <<'EOF'
 Usage: ./bootstrap.sh [options]
+  --select           Pick components in a checklist, then run (`dot select`).
+                     The first interactive run shows it too.
   --dry-run          Print what would change; make no changes
   --yes, -y          Assume yes for confirmations (still never creates passphrase-less keys)
   --upgrade          Also upgrade Brewfile packages and mise runtimes, then clean up (`dot update`)
-  --with MOD,MOD     Enable optional modules (remembered for later runs)
-  --without MOD,MOD  Disable modules, including default-on ones (remembered)
+  --with C,C         Select components, and what they need (remembered for later runs)
+  --without C,C      Unselect components, and what needs them (remembered)
   --only STEP        Run preflight plus a single step
   --skip STEP,STEP   Leave steps out (e.g. colima where no VM can run)
-  --list-modules     Show modules and defaults
-  --print-modules    Print the enabled modules, one per line, and exit
+  --list-modules     Show components: tier, and whether each is selected
+  --print-modules    Print the selected components, one per line, and exit
   --help, -h         This help
 EOF
-  printf '\nModules (default state):\n'
-  local spec name def desc
-  for spec in "${MODULES_SPEC[@]}"; do
-    IFS='|' read -r name def desc <<<"$spec"
-    printf '  %-16s %-5s %s\n' "$name" "($def)" "$desc"
+  printf '\nComponents ([x] selected; required ones are always on):\n'
+  local i cat=""
+  for i in "${!C_NAME[@]}"; do
+    if [[ "${C_CAT[$i]}" != "$cat" ]]; then cat="${C_CAT[$i]}"; printf '  %s\n' "$cat"; fi
+    printf '    [%s] %-15s %-12s %s%s\n' "$( (( C_ON[i] )) && echo x || echo ' ')" "${C_NAME[$i]}" \
+      "${C_TIER[$i]}" "${C_DESC[$i]}" "${C_NEEDS[$i]:+ (needs ${C_NEEDS[$i]//,/, })}"
   done
   printf '\nSaved choices: %s\n' "$MODULES_FILE"
   printf 'Steps for --only: %s\n' "$(IFS=' '; echo "${STEPS[*]//_/-}")"
 }
 
 # ---------------------------------------------------------------------------
-# Argument parsing and modules
+# Argument parsing and components
 # ---------------------------------------------------------------------------
 need_arg() { [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 needs a value (see --help)"; }
 
@@ -145,13 +172,13 @@ parse_args() {
       --dry-run)   DRY_RUN=1 ;;
       --yes|-y)    ASSUME_YES=1 ;;
       --upgrade)   UPGRADE=1 ;;
+      --select)    SELECT=1 ;;
       --with)      need_arg "$@"; WITH_MODULES="$2"; shift ;;
       --without)   need_arg "$@"; WITHOUT_MODULES="$2"; shift ;;
       --only)      need_arg "$@"; ONLY_STEP="$2"; shift ;;
       --skip)      need_arg "$@"; SKIP_STEPS="$2"; shift ;;
-      --list-modules) usage; exit 0 ;;
+      --list-modules|--help|-h) SHOW_HELP=1 ;;
       --print-modules) PRINT_MODULES=1 ;;
-      --help|-h)   usage; exit 0 ;;
       *) die "Unknown argument: $1 (see --help)" ;;
     esac
     shift
@@ -164,24 +191,74 @@ saved_state() {
   awk -F= -v m="$1" '$1 == m && ($2 == "on" || $2 == "off") { v = $2 } END { if (v) print v }' "$MODULES_FILE"
 }
 
-# Precedence: --with/--without > saved choice > MODULES_SPEC default.
+load_components() {
+  local spec name tier cat needs label desc
+  for spec in "${COMPONENTS[@]}"; do
+    IFS='|' read -r name tier cat needs label desc <<<"$spec"
+    C_NAME+=("$name"); C_TIER+=("$tier"); C_CAT+=("$cat"); C_NEEDS+=("$needs")
+    C_LABEL+=("$label"); C_DESC+=("$desc"); C_ON+=(0)
+  done
+}
+
+comp_idx() {
+  local i
+  for i in "${!C_NAME[@]}"; do
+    if [[ "${C_NAME[$i]}" == "$1" ]]; then echo "$i"; return 0; fi
+  done
+  return 1
+}
+
+# comp_on NAME: select NAME and, first, what it needs.
+comp_on() {
+  local i n
+  i="$(comp_idx "$1")" || die "Unknown component: $1 (see --list-modules)"
+  if (( C_ON[i] )); then return 0; fi
+  C_ON[i]=1
+  local -a needs=()
+  IFS=',' read -r -a needs <<<"${C_NEEDS[$i]}"
+  for n in "${needs[@]+"${needs[@]}"}"; do comp_on "$n"; done
+}
+
+# comp_off NAME: unselect NAME and whatever needs it. Fails for a required one.
+comp_off() {
+  local i j
+  i="$(comp_idx "$1")" || die "Unknown component: $1 (see --list-modules)"
+  [[ "${C_TIER[$i]}" != required ]] || return 1
+  if (( ! C_ON[i] )); then return 0; fi
+  C_ON[i]=0
+  for j in "${!C_NAME[@]}"; do
+    if (( C_ON[j] )) && [[ ",${C_NEEDS[$j]}," == *",$1,"* ]]; then comp_off "${C_NAME[$j]}"; fi
+  done
+}
+
+collect_enabled() {
+  local i
+  ENABLED_MODULES=()
+  for i in "${!C_NAME[@]}"; do
+    if (( C_ON[i] )); then ENABLED_MODULES+=("${C_NAME[$i]}"); fi
+  done
+}
+
+# Precedence: --with/--without > saved choice > tier default. Required is always on.
 resolve_modules() {
-  local spec name def desc state
-  for spec in "${MODULES_SPEC[@]}"; do
-    IFS='|' read -r name def desc <<<"$spec"
-    state="$(saved_state "$name")"
-    [[ -n "$state" ]] || state="$def"
-    [[ ",${WITH_MODULES}," == *",${name},"* ]] && state=on
-    [[ ",${WITHOUT_MODULES}," == *",${name},"* ]] && state=off
-    if [[ "$state" == "on" ]]; then ENABLED_MODULES+=("$name"); fi
+  load_components
+  local i state m
+  for i in "${!C_NAME[@]}"; do
+    state="$(saved_state "${C_NAME[$i]}")"
+    if [[ -z "$state" ]]; then
+      if [[ "${C_TIER[$i]}" == optional ]]; then state=off; else state=on; fi
+    fi
+    if [[ "$state" == on || "${C_TIER[$i]}" == required ]]; then comp_on "${C_NAME[$i]}"; fi
   done
-  local -a requested=()
-  IFS=',' read -r -a requested <<<"${WITH_MODULES},${WITHOUT_MODULES}"
-  local m
-  for m in "${requested[@]+"${requested[@]}"}"; do
-    [[ -z "$m" ]] && continue
-    printf '%s\n' "${MODULES_SPEC[@]}" | grep -q "^${m}|" || die "Unknown module: $m"
+  C_PREV=("${C_ON[@]}")
+  local -a with=() without=()
+  IFS=',' read -r -a with <<<"$WITH_MODULES"
+  IFS=',' read -r -a without <<<"$WITHOUT_MODULES"
+  for m in "${with[@]+"${with[@]}"}"; do [[ -z "$m" ]] || comp_on "$m"; done
+  for m in "${without[@]+"${without[@]}"}"; do
+    [[ -z "$m" ]] || comp_off "$m" || die "${m} is required and can't be left out."
   done
+  collect_enabled
 }
 
 module_enabled() {
@@ -192,15 +269,107 @@ module_enabled() {
 
 save_modules() {
   (( DRY_RUN )) && return 0
-  local spec name def desc
+  local i
   mkdir -p "$(dirname "$MODULES_FILE")"
   {
-    printf '# Written by bootstrap.sh. Change with --with/--without, or edit and rerun.\n'
-    for spec in "${MODULES_SPEC[@]}"; do
-      IFS='|' read -r name def desc <<<"$spec"
-      if module_enabled "$name"; then printf '%s=on\n' "$name"; else printf '%s=off\n' "$name"; fi
+    printf '# Written by bootstrap.sh. Change with: dot select (or --with/--without), or edit and rerun.\n'
+    for i in "${!C_NAME[@]}"; do
+      if (( C_ON[i] )); then printf '%s=on\n' "${C_NAME[$i]}"; else printf '%s=off\n' "${C_NAME[$i]}"; fi
     done
   } >"$MODULES_FILE"
+}
+
+# ---------------------------------------------------------------------------
+# Component checklist (bash 3.2, no dependencies: it runs before Homebrew exists)
+# ---------------------------------------------------------------------------
+# pick_components: arrow keys/j/k move, space toggles, enter continues.
+# Updates C_ON; returns 1 when the user quits.
+pick_components() {
+  local -a rows=() was=()  # rows: "c:<category>" headers and "i:<index>" items
+  local E=$'\033' i r cat="" cur=0 top=0 crow=0 avail size height width dw
+  local key rest msg="" out line box added removed
+  for i in "${!C_NAME[@]}"; do
+    if [[ "${C_CAT[$i]}" != "$cat" ]]; then cat="${C_CAT[$i]}"; rows+=("c:${cat}"); fi
+    rows+=("i:${i}")
+  done
+  while [[ "${C_TIER[$cur]}" == required ]]; do cur=$(( cur + 1 )); done
+
+  printf '%s' "${E}[?1049h${E}[?25l" >/dev/tty  # alternate screen, hidden cursor
+  trap 'printf "\033[?25h\033[?1049l" >/dev/tty; exit 130' INT TERM
+  while :; do
+    collect_enabled
+    size="$(stty size </dev/tty 2>/dev/null || echo '24 80')"
+    height="${size% *}"; width="${size#* }"
+    avail=$(( height - 5 )); if (( avail < 3 )); then avail=3; fi
+    dw=$(( width - 39 )); if (( dw < 0 )); then dw=0; fi
+    for r in "${!rows[@]}"; do
+      if [[ "${rows[$r]}" == "i:${cur}" ]]; then crow=$r; fi
+    done
+    # Keep the cursor row, and the category header above it, in view.
+    if (( crow - 1 < top )); then top=$(( crow - 1 )); fi
+    if (( top < 0 )); then top=0; fi
+    if (( crow >= top + avail )); then top=$(( crow - avail + 1 )); fi
+
+    out="${E}[H${E}[2J${E}[1mSelect components${E}[0m  ${E}[2m(change later with: dot select)${E}[0m"$'\n\n'
+    for (( r = top; r < top + avail && r < ${#rows[@]}; r++ )); do
+      if [[ "${rows[$r]}" == c:* ]]; then
+        out+=" ${E}[1m${rows[$r]#c:}${E}[0m"$'\n'
+        continue
+      fi
+      i="${rows[$r]#i:}"
+      if [[ "${C_TIER[$i]}" == required ]]; then box="■"; elif (( C_ON[i] )); then box="x"; else box=" "; fi
+      line="${C_DESC[$i]}"
+      if (( ${#line} > dw )); then line="${line:0:$(( dw > 3 ? dw - 3 : 0 ))}..."; fi
+      line="$(printf '[%s] %-15s %-*s  %s' "$box" "${C_LABEL[$i]}" "$dw" "$line" "${E}[2m${C_TIER[$i]}${E}[0m")"
+      if (( i == cur )); then out+=" ${E}[7m▸ ${line}${E}[0m"$'\n'; else out+="   ${line}"$'\n'; fi
+    done
+    out+=$'\n'"${E}[2m${#ENABLED_MODULES[@]} of ${#C_NAME[@]} selected   ↑↓ move  space toggle  a all  n none  d defaults  enter continue  q quit${E}[0m"
+    if [[ -n "$msg" ]]; then out+=$'\n'"${msg}"; fi
+    printf '%s' "$out" >/dev/tty
+
+    IFS= read -rsn1 key </dev/tty || key=q
+    if [[ "$key" == "$E" ]]; then
+      IFS= read -rsn2 -t 1 rest </dev/tty || rest=""
+      key+="$rest"
+    fi
+    msg=""
+    was=("${C_ON[@]}")
+    case "$key" in
+      "${E}[A"|k) if (( cur > 0 )); then cur=$(( cur - 1 )); fi ;;
+      "${E}[B"|j) if (( cur < ${#C_NAME[@]} - 1 )); then cur=$(( cur + 1 )); fi ;;
+      " ")
+        if [[ "${C_TIER[$cur]}" == required ]]; then msg="${C_LABEL[$cur]} is required."
+        elif (( C_ON[cur] )); then comp_off "${C_NAME[$cur]}"
+        else comp_on "${C_NAME[$cur]}"; fi ;;
+      a) for i in "${!C_NAME[@]}"; do comp_on "${C_NAME[$i]}"; done ;;
+      n) for i in "${!C_NAME[@]}"; do comp_off "${C_NAME[$i]}" || true; done ;;
+      d) for i in "${!C_NAME[@]}"; do
+           if [[ "${C_TIER[$i]}" == optional ]]; then comp_off "${C_NAME[$i]}"; else comp_on "${C_NAME[$i]}"; fi
+         done ;;
+      "") break ;;
+      q|"$E") printf '%s' "${E}[?25h${E}[?1049l" >/dev/tty; trap - INT TERM; return 1 ;;
+    esac
+    # Say so when a toggle pulled in, or dropped, other components.
+    if [[ "$key" == " " && -z "$msg" ]]; then
+      added=""; removed=""
+      for i in "${!C_NAME[@]}"; do
+        if (( i == cur )); then continue; fi
+        if (( C_ON[i] && ! was[i] )); then added+=", ${C_LABEL[$i]}"; fi
+        if (( ! C_ON[i] && was[i] )); then removed+=", ${C_LABEL[$i]}"; fi
+      done
+      added="${added#, }"; removed="${removed#, }"
+      if [[ -n "$added" ]]; then
+        msg="${C_LABEL[$cur]} needs ${added}: selected too."
+      elif [[ "$removed" == *,* ]]; then
+        msg="${removed} need ${C_LABEL[$cur]}: unselected too."
+      elif [[ -n "$removed" ]]; then
+        msg="${removed} needs ${C_LABEL[$cur]}: unselected too."
+      fi
+    fi
+  done
+  printf '%s' "${E}[?25h${E}[?1049l" >/dev/tty
+  trap - INT TERM
+  collect_enabled
 }
 
 # Re-run this script under lockf(1), which holds a kernel lock for the whole run:
@@ -250,8 +419,6 @@ step_preflight() {
   if [[ -x "${BREW_PREFIX}/bin/brew" ]]; then
     eval "$("${BREW_PREFIX}/bin/brew" shellenv)"
   fi
-
-  log "Enabled modules: $(IFS=' '; echo "${ENABLED_MODULES[*]:-none}")"
 }
 
 # ---------------------------------------------------------------------------
@@ -408,6 +575,33 @@ step_bundle() {
       retry run brew bundle --file="$f" --no-upgrade
     fi
   done
+  report_unselected
+}
+
+# Unselecting a component only stops bootstrap managing it (installs, upgrades,
+# checks). Its packages stay installed; say how to remove them.
+report_unselected() {
+  local i f entry name pkgs installed
+  pkgs="$(brew list --formula -1 2>/dev/null || true; brew list --cask -1 2>/dev/null || true)"
+  for i in "${!C_NAME[@]}"; do
+    if (( ! C_PREV[i] || C_ON[i] )); then continue; fi
+    installed=""
+    f="${SCRIPT_DIR}/brewfiles/${C_NAME[$i]}.Brewfile"
+    if [[ -f "$f" ]]; then
+      while IFS= read -r entry; do
+        name="${entry##*/}"
+        if grep -qxF "$name" <<<"$pkgs"; then installed+=" ${name}"; fi
+      done < <(sed -nE 's/^(brew|cask) "([^"]+)".*/\2/p' "$f")
+    fi
+    if [[ -n "$installed" ]]; then
+      warn "Unselected ${C_LABEL[$i]}: no longer installed, upgraded or checked, but still on this Mac. To remove: brew uninstall${installed}"
+    else
+      log "Unselected ${C_LABEL[$i]}"
+    fi
+    if [[ -f "${SCRIPT_DIR}/config/mise/conf.d/${C_NAME[$i]}.toml" ]]; then
+      log "Its mise runtimes stay installed; \`mise prune\` removes the ones nothing uses."
+    fi
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -501,6 +695,20 @@ ensure_login_shell() {
   fi
 }
 
+# mise reads every ~/.config/mise/conf.d/*.toml. Each component with runtimes
+# (iac, languages) has its own file there, linked only while it is selected.
+link_mise_runtimes() {
+  local src name dst="${HOME}/.config/mise/conf.d"
+  for src in "${SCRIPT_DIR}"/config/mise/conf.d/*.toml; do
+    name="$(basename "$src" .toml)"
+    if module_enabled "$name"; then
+      link_file "$src" "${dst}/${name}.toml"
+    elif [[ -L "${dst}/${name}.toml" && "$(readlink "${dst}/${name}.toml")" == "$src" ]]; then
+      run rm -f "${dst}/${name}.toml"
+    fi
+  done
+}
+
 step_dotfiles() {
   step "Dotfiles"
   local cfg="${SCRIPT_DIR}/config"
@@ -512,6 +720,7 @@ step_dotfiles() {
   link_file "${cfg}/git/config"        "${HOME}/.config/git/config"
   link_file "${cfg}/git/ignore"        "${HOME}/.config/git/ignore"
   link_file "${cfg}/mise/config.toml"  "${HOME}/.config/mise/config.toml"
+  link_mise_runtimes
   link_file "${cfg}/ssh/config"        "${HOME}/.ssh/config"
   link_file "${SCRIPT_DIR}/bin/dot"    "${HOME}/.local/bin/dot"
 
@@ -594,6 +803,7 @@ step_mise() {
 # finds through cliPluginsExtraDirs. The file can hold registry auth, so it is
 # merged in place, never linked or replaced.
 step_docker() {
+  module_enabled containers || return 0
   step "docker CLI"
   local cfg="${HOME}/.docker/config.json" dir="${BREW_PREFIX}/lib/docker/cli-plugins"
   if [[ -f "$cfg" ]] && jq -e --arg d "$dir" '(.cliPluginsExtraDirs // []) | index($d) != null' "$cfg" >/dev/null 2>&1; then
@@ -622,6 +832,7 @@ step_docker() {
 # Step: Colima (the VM behind the docker CLI)
 # ---------------------------------------------------------------------------
 step_colima() {
+  module_enabled containers || return 0
   step "Colima"
   if ! command -v colima >/dev/null; then
     (( DRY_RUN )) && { log "[dry-run] colima not installed yet; skipping"; return 0; }
@@ -645,6 +856,7 @@ step_colima() {
 # Step: cloud CLI post-install (no credentials, no logins)
 # ---------------------------------------------------------------------------
 step_cloud() {
+  module_enabled gcp || return 0
   step "Cloud CLI post-install"
 
   # gcloud: GKE auth plugin lives in the SDK dir (user-writable via Homebrew).
@@ -664,6 +876,7 @@ step_cloud() {
 # Step: iTerm2 (Dynamic Profile: font, colors, Option-as-Esc+, notifications)
 # ---------------------------------------------------------------------------
 step_iterm2() {
+  module_enabled iterm2 || return 0
   step "iTerm2 profile"
   link_file "${SCRIPT_DIR}/config/iterm2/dotfiles.json" \
     "${HOME}/Library/Application Support/iTerm2/DynamicProfiles/dotfiles.json"
@@ -686,6 +899,7 @@ step_iterm2() {
 # Step: AI coding agents (Claude Code and Codex come from the core Brewfile)
 # ---------------------------------------------------------------------------
 step_ai() {
+  module_enabled ai || return 0
   step "AI agents (Claude Code, Codex)"
   local cfg="${SCRIPT_DIR}/config" d
   for d in "${HOME}/.claude" "${HOME}/.codex"; do
@@ -728,7 +942,7 @@ claude_setting_default() {
 }
 
 # ---------------------------------------------------------------------------
-# Step: maintenance module (weekly update check, user LaunchAgent)
+# Step: maintenance component (weekly update check, user LaunchAgent)
 # ---------------------------------------------------------------------------
 render_check_agent() {
   cat <<EOF
@@ -772,12 +986,12 @@ step_maintenance() {
   domain="gui/$(id -u)"
   if ! module_enabled maintenance; then
     [[ -f "$plist" ]] || return 0
-    step "Maintenance check (module off: removing)"
+    step "Maintenance check (component unselected: removing)"
     run launchctl bootout "${domain}/${CHECK_AGENT_LABEL}" 2>/dev/null || true
     run rm -f "$plist"
     return 0
   fi
-  step "Maintenance check (module: maintenance)"
+  step "Maintenance check (component: maintenance)"
   local tmp
   tmp="$(mktemp)"
   render_check_agent >"$tmp"
@@ -802,11 +1016,11 @@ step_maintenance() {
 }
 
 # ---------------------------------------------------------------------------
-# Step: macos-defaults module (user scope only)
+# Step: macos-defaults component (user scope only)
 # ---------------------------------------------------------------------------
 step_macos_defaults() {
   module_enabled macos-defaults || return 0
-  step "macOS user preferences (module: macos-defaults)"
+  step "macOS user preferences (component: macos-defaults)"
   if (( DRY_RUN )); then
     log "[dry-run] would run scripts/macos-defaults.sh"
   else
@@ -843,35 +1057,52 @@ step_verify() {
 # Main
 # ---------------------------------------------------------------------------
 next_steps() {
+  local n=0
+  todo() { local IFS=' '; n=$(( n + 1 )); printf '  %d. %s\n' "$n" "$*"; }
   printf 'Next (interactive, never scripted):\n'
-  printf '  1. Open iTerm2 (profile "Dotfiles"); click Open, then Allow local network access\n'
-  [[ -n "$(git_email)" ]] || printf '     Edit ~/.config/git/local (name, email), then: ./bootstrap.sh --only ssh\n'
-  cat <<EOF
-  2. gh auth login   (pick SSH and upload ~/.ssh/id_ed25519.pub as an auth key)
-  3. gh auth refresh -s admin:ssh_signing_key && gh ssh-key add ~/.ssh/id_ed25519.pub --type signing
-  4. aws configure sso  ->  granted sso populate --sso-start-url <url> --sso-region <region>
-  5. gcloud init && gcloud auth application-default login
-  6. az login
-  7. claude, then codex   (each signs in on first run)
-  8. dot verify
-Stay current with: dot update   (the maintenance module checks weekly and notifies)
-Backups of replaced files (if any): ${BACKUP_DIR}
-EOF
+  if module_enabled iterm2; then
+    todo 'Open iTerm2 (profile "Dotfiles"); click Open, then Allow local network access'
+  fi
+  [[ -n "$(git_email)" ]] || todo 'Edit ~/.config/git/local (name, email), then: ./bootstrap.sh --only ssh'
+  todo 'gh auth login   (pick SSH and upload ~/.ssh/id_ed25519.pub as an auth key)'
+  todo 'gh auth refresh -s admin:ssh_signing_key && gh ssh-key add ~/.ssh/id_ed25519.pub --type signing'
+  if module_enabled aws; then
+    todo 'aws configure sso  ->  granted sso populate --sso-start-url <url> --sso-region <region>'
+  fi
+  if module_enabled gcp; then todo 'gcloud init && gcloud auth application-default login'; fi
+  if module_enabled azure; then todo 'az login'; fi
+  if module_enabled ai; then todo 'claude, then codex   (each signs in on first run)'; fi
+  todo 'dot verify'
+  printf 'Change components any time: dot select\n'
+  printf 'Stay current with: dot update%s\n' "$(module_enabled maintenance && echo '   (checked weekly, with a notification)')"
+  printf 'Backups of replaced files (if any): %s\n' "$BACKUP_DIR"
 }
 
 main() {
   parse_args "$@"
   resolve_modules
+  if (( SHOW_HELP )); then usage; return 0; fi
   if (( PRINT_MODULES )); then
     local m
     for m in "${ENABLED_MODULES[@]+"${ENABLED_MODULES[@]}"}"; do printf '%s\n' "$m"; done
     return 0
   fi
   if [[ -z "${BOOTSTRAP_LOCKED:-}" ]]; then run_locked "$@"; fi
+
+  # The checklist: on request, or on a first interactive run (no saved choices).
+  # Before the log redirect, so the screen drawing stays out of the log.
+  local interactive=0
+  if [[ -t 0 && -t 1 ]] && (( ! ASSUME_YES )); then interactive=1; fi
+  if (( SELECT && ! interactive )); then die "--select needs an interactive terminal (and no --yes)."; fi
+  if (( SELECT )) || { (( interactive && ! DRY_RUN )) && [[ -z "$ONLY_STEP" && ! -f "$MODULES_FILE" ]]; }; then
+    pick_components || { printf 'Cancelled; nothing changed.\n'; return 0; }
+  fi
+
   exec > >(tee -a "$LOG_FILE") 2>&1
   log "Log file: ${LOG_FILE}"
   (( DRY_RUN )) && warn "DRY RUN: no changes will be made."
   (( UPGRADE )) && log "Upgrade mode: Brewfile packages and mise runtimes will be upgraded."
+  log "Components: $(IFS=' '; echo "${ENABLED_MODULES[*]}")"
   save_modules
 
   local steps=("${STEPS[@]}")

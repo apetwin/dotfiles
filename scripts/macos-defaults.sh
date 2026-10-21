@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macos-defaults.sh — user-scope Finder/Dock/keyboard preferences (module: macos-defaults).
+# macos-defaults.sh — user-scope Finder/Dock/keyboard preferences (component: macos-defaults).
 # Deliberately excludes anything under Privacy & Security, Gatekeeper, firewall,
 # FileVault, or SIP. Every command writes to the current user's domain; no sudo.
 set -Eeuo pipefail

@@ -68,7 +68,7 @@ jobs:
       - name: dot verify passes
         run: ~/.local/bin/dot verify
 
-      - name: Second run changes nothing (saved modules, idempotent steps)
+      - name: Second run changes nothing (saved components, idempotent steps)
         run: |
           ./bootstrap.sh --yes --skip colima | tee "$RUNNER_TEMP/second-run.log"
           if grep -E 'backup |\+ (ln|cp|mv) |\+ brew (uninstall|reinstall)|\+ launchctl bootstrap|\+ defaults write|Installing ' "$RUNNER_TEMP/second-run.log"; then
