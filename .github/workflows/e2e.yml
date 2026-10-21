@@ -41,6 +41,13 @@ jobs:
           git config --file ~/.config/git/local user.email "ci@example.invalid"
           ssh-keygen -q -t ed25519 -N '' -C ci -f ~/.ssh/id_ed25519
 
+      # The runner image already has some Brewfile entries; remove them so
+      # bootstrap really installs them (git, curl, openssl@3 stay: the runner needs them).
+      - name: Remove the runner's preinstalled copies of Brewfile entries
+        run: |
+          brew uninstall --cask azure-cli session-manager-plugin
+          brew uninstall --formula --ignore-dependencies gh jq yq wget libpq
+
       - name: "bootstrap, real install (no Colima VM: hosted runners lack nested virtualization)"
         run: ./bootstrap.sh --yes --skip colima --with k8s-local,java,ai-extra,db-gui
 
@@ -77,10 +84,27 @@ jobs:
       # iTerm2 sets ITERM_PROFILE to the session's profile name. The first session
       # runs our zshrc, which sources ~/.zshrc.local, so a probe there proves the
       # Dynamic Profile loaded, is the default, and the zsh config runs in iTerm2.
+      # It also asks the live terminal for its colors (OSC 10/11/4 queries), which
+      # must match config/iterm2/dotfiles.json.
       - name: iTerm2 opens a Dotfiles-profile session running our zsh config
         timeout-minutes: 4
         run: |
-          echo 'print -r -- "profile=$ITERM_PROFILE term=$TERM_PROGRAM shell=$ZSH_VERSION" > ~/iterm-probe.txt' > ~/.zshrc.local
+          cat > ~/.zshrc.local <<'EOF'
+          print -r -- "profile=$ITERM_PROFILE term=$TERM_PROGRAM shell=$ZSH_VERSION" > ~/iterm-probe.txt
+          q() {
+            local r= c
+            print -n "\e]$1;?\a" >/dev/tty
+            # read -k puts the tty in raw mode; -t bounds every byte. iTerm2 ends replies with ST (ESC \).
+            while read -s -t 2 -k 1 c </dev/tty; do
+              [[ $c == $'\a' ]] && break
+              r+=$c
+              [[ $r == *$'\e\\' ]] && break
+            done
+            r=${r##*;}; REPLY=${r%%$'\e'*}
+          }
+          q 11; bg=$REPLY; q 10; fg=$REPLY; q '4;2'; a2=$REPLY; q '4;4'; a4=$REPLY
+          print -r -- "bg=$bg fg=$fg ansi2=$a2 ansi4=$a4" > ~/iterm-colors.txt
+          EOF
           # Stands in for clicking "Open" in Gatekeeper's one-time "downloaded from
           # the Internet" dialog, which nobody can answer on a hosted runner.
           xattr -dr com.apple.quarantine /Applications/iTerm.app
@@ -88,6 +112,31 @@ jobs:
           for _ in $(seq 1 90); do [[ -s ~/iterm-probe.txt ]] && break; sleep 2; done
           cat ~/iterm-probe.txt
           grep -q '^profile=Dotfiles term=iTerm.app' ~/iterm-probe.txt
+          for _ in $(seq 1 30); do [[ -s ~/iterm-colors.txt ]] && break; sleep 1; done
+          cat ~/iterm-colors.txt
+          python3 - ~/iterm-colors.txt config/iterm2/dotfiles.json <<'EOF'
+          import json, re, sys
+          # iTerm2 renders (and reports) in Display P3 by default; the profile is sRGB.
+          M = [[0.8224621, 0.1775380, 0.0], [0.0331941, 0.9668058, 0.0], [0.0170827, 0.0723974, 0.9105199]]
+          lin = lambda c: c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+          enc = lambda c: 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+          def p3(rgb):
+              l = [lin(v / 255) for v in rgb]
+              return [round(255 * enc(min(1.0, sum(M[i][j] * l[j] for j in range(3))))) for i in range(3)]
+          probe = dict(kv.split("=", 1) for kv in open(sys.argv[1]).read().split())
+          prof = json.load(open(sys.argv[2]))["Profiles"][0]
+          want = {"bg": "Background Color", "fg": "Foreground Color", "ansi2": "Ansi 2 Color", "ansi4": "Ansi 4 Color"}
+          bad = 0
+          for key, name in want.items():
+              srgb = [round(prof[name][c] * 255) for c in ("Red Component", "Green Component", "Blue Component")]
+              m = re.fullmatch(r"rgb:([0-9a-f]+)/([0-9a-f]+)/([0-9a-f]+)", probe.get(key, ""), re.I)
+              got = [int(h, 16) * 255 // (16 ** len(h) - 1) for h in m.groups()] if m else None
+              close = lambda exp: got is not None and all(abs(a - b) <= 2 for a, b in zip(got, exp))
+              space = "sRGB" if close(srgb) else "Display P3" if close(p3(srgb)) else None
+              bad += space is None
+              print(f"{key:6} {name:18} profile {srgb} (P3 {p3(srgb)}) live {got} {'ok, ' + space if space else 'MISMATCH'}")
+          sys.exit(bad)
+          EOF
 
       # Best effort: hosted runners may block screen capture behind a permission prompt.
       - name: iTerm2 screenshot
