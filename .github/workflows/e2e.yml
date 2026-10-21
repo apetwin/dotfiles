@@ -116,17 +116,25 @@ jobs:
           cat ~/iterm-colors.txt
           python3 - ~/iterm-colors.txt config/iterm2/dotfiles.json <<'EOF'
           import json, re, sys
+          # iTerm2 renders (and reports) in Display P3 by default; the profile is sRGB.
+          M = [[0.8224621, 0.1775380, 0.0], [0.0331941, 0.9668058, 0.0], [0.0170827, 0.0723974, 0.9105199]]
+          lin = lambda c: c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+          enc = lambda c: 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+          def p3(rgb):
+              l = [lin(v / 255) for v in rgb]
+              return [round(255 * enc(min(1.0, sum(M[i][j] * l[j] for j in range(3))))) for i in range(3)]
           probe = dict(kv.split("=", 1) for kv in open(sys.argv[1]).read().split())
           prof = json.load(open(sys.argv[2]))["Profiles"][0]
           want = {"bg": "Background Color", "fg": "Foreground Color", "ansi2": "Ansi 2 Color", "ansi4": "Ansi 4 Color"}
           bad = 0
           for key, name in want.items():
-              exp = [round(prof[name][c] * 255) for c in ("Red Component", "Green Component", "Blue Component")]
+              srgb = [round(prof[name][c] * 255) for c in ("Red Component", "Green Component", "Blue Component")]
               m = re.fullmatch(r"rgb:([0-9a-f]+)/([0-9a-f]+)/([0-9a-f]+)", probe.get(key, ""), re.I)
               got = [int(h, 16) * 255 // (16 ** len(h) - 1) for h in m.groups()] if m else None
-              ok = got is not None and all(abs(a - b) <= 3 for a, b in zip(got, exp))
-              bad += not ok
-              print(f"{key:6} {name:18} expected {exp} live {got} {'ok' if ok else 'MISMATCH'}")
+              close = lambda exp: got is not None and all(abs(a - b) <= 2 for a, b in zip(got, exp))
+              space = "sRGB" if close(srgb) else "Display P3" if close(p3(srgb)) else None
+              bad += space is None
+              print(f"{key:6} {name:18} profile {srgb} (P3 {p3(srgb)}) live {got} {'ok, ' + space if space else 'MISMATCH'}")
           sys.exit(bad)
           EOF
 
