@@ -58,7 +58,8 @@ disabled = false
 [terraform]
 symbol = "💠 "
 style = "bold #bb9af7"
-format = "[$symbol$version]($style) "
+# Workspace, not $version: the version runs `terraform version` on every prompt.
+format = "[$symbol$workspace]($style) "
 
 [python]
 symbol = " "

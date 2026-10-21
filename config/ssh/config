@@ -1,5 +1,9 @@
 # ~/.ssh/config — no keys, no hosts with secrets. Add private hosts in
 # ~/.ssh/config.d/*.conf (ignored by the repo if you keep this in git).
+# UseKeychain is Apple-only; Homebrew's OpenSSH, if installed, would otherwise
+# reject the whole file. (With that ssh first on PATH, Keychain passphrases don't apply.)
+IgnoreUnknown UseKeychain
+
 Include ~/.ssh/config.d/*.conf
 
 Host github.com
@@ -15,5 +19,6 @@ Host *
     ServerAliveCountMax 3
     HashKnownHosts no
     ControlMaster auto
-    ControlPath ~/.ssh/sockets/%r@%h-%p
+    # %C is a hash of user/host/port: long hostnames can't overflow the 104-byte socket path limit
+    ControlPath ~/.ssh/sockets/%C
     ControlPersist 10m

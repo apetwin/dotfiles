@@ -1,6 +1,5 @@
-# ~/.config/git/config — shared settings. Identity lives in ~/.config/git/local.
-[include]
-	path = ~/.config/git/local
+# ~/.config/git/config — shared settings. Identity lives in ~/.config/git/local,
+# included at the end so machine-local values override anything here.
 
 [init]
 	defaultBranch = main
@@ -57,7 +56,13 @@
 # A plain insteadOf would force tools like mise/pre-commit/helm to clone via SSH.
 [url "git@github.com:"]
 	pushInsteadOf = "https://github.com/"
+# The empty helper drops Homebrew git's system-wide osxkeychain helper, which
+# would otherwise cache a copy of the gh token and serve it after it rotates.
 [credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential
+[credential "https://gist.github.com"]
+	helper =
 	helper = !gh auth git-credential
 
 [alias]
@@ -69,3 +74,7 @@
 	fixup = commit --fixup
 	undo = reset --soft HEAD~1
 	wip = !git add -A && git commit -m wip --no-verify
+
+# Last, so it wins: identity and any per-machine overrides.
+[include]
+	path = ~/.config/git/local

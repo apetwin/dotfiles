@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# dot — single entry point for the dotfiles repo; bootstrap links it to ~/.local/bin/dot.
+set -Eeuo pipefail
+
+REPO="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
+
+usage() {
+  cat <<'USAGE'
+Usage: dot <command> [args]
+  update [flags]     git pull --ff-only, then bootstrap.sh --upgrade [flags]
+  check              report pending updates (repo, Homebrew, mise); installs nothing
+  verify [modules]   post-install checks (default: the enabled modules)
+  bootstrap [flags]  run bootstrap.sh (see: dot bootstrap --help)
+  modules            list the enabled modules
+  path               print the repo path, e.g. cd "$(dot path)"
+USAGE
+}
+
+cmd="${1:-help}"
+(( $# )) && shift
+case "$cmd" in
+  update)
+    if [[ -n "$(git -C "$REPO" status --porcelain)" ]]; then
+      echo "dot: uncommitted changes in ${REPO}; skipping git pull" >&2
+    elif ! git -C "$REPO" pull --ff-only --quiet; then
+      echo "dot: git pull failed; continuing with the current checkout" >&2
+    fi
+    # exec after the pull, so the freshly pulled bootstrap.sh is the one that runs
+    exec "$REPO/bootstrap.sh" --upgrade "$@" ;;
+  check)     exec "$REPO/scripts/check-updates.sh" "$@" ;;
+  verify)    exec "$REPO/scripts/verify.sh" "$@" ;;
+  bootstrap) exec "$REPO/bootstrap.sh" "$@" ;;
+  modules)   exec "$REPO/bootstrap.sh" --print-modules ;;
+  path)      echo "$REPO" ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
