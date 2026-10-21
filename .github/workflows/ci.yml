@@ -41,8 +41,19 @@ jobs:
         run: |
           brew install --quiet gitleaks
           gitleaks git --redact --verbose .
-      - name: bootstrap dry run, all modules
+      - name: bootstrap dry run, all components
         run: ./bootstrap.sh --dry-run --yes --with k8s-local,java,ai-extra,db-gui,net-deep,macos-defaults
+      # script(1) gives the checklist a terminal; the keys go down from "iTerm2 + font"
+      # to AWS and uncheck it, which must uncheck EKS (it needs AWS) too.
+      - name: component checklist (scripted keys in a pseudo-terminal)
+        run: |
+          export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config"
+          mkdir -p "$HOME"
+          printf 'jj \r' | script -q /dev/null ./bootstrap.sh --select --only preflight >/dev/null
+          cat "$XDG_CONFIG_HOME/dotfiles/modules"
+          grep -qx 'aws=off' "$XDG_CONFIG_HOME/dotfiles/modules"
+          grep -qx 'eks=off' "$XDG_CONFIG_HOME/dotfiles/modules"
+          grep -qx 'gcp=on' "$XDG_CONFIG_HOME/dotfiles/modules"
       - name: dot entry point
         run: |
           bin/dot help
