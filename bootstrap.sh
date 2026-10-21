@@ -308,45 +308,67 @@ step_brew() {
 # ---------------------------------------------------------------------------
 # Step: Brewfile(s)
 # ---------------------------------------------------------------------------
-# Homebrew moves some formulae to casks (azure-cli in 2026-10). A machine set up
-# before the move keeps the old formula's binaries linked, and they block the
-# cask's, so swap the formula out first.
+# cask_tokens FILE: the casks a Brewfile lists, tap ones (user/tap/name) included.
+cask_tokens() { sed -nE 's/^cask "([^"]+)".*/\1/p' "$1"; }
+
+# tap_installed USER/REPO
+tap_installed() { [[ -d "${BREW_PREFIX}/Library/Taps/${1%%/*}/homebrew-${1#*/}" ]]; }
+
+# tap_present TOKEN: a core cask, or a tap cask whose tap is already installed.
+tap_present() { [[ "$1" != */*/* ]] || tap_installed "${1%/*}"; }
+
+# Homebrew moves some formulae to casks (azure-cli in 2026-10; tflint, whose
+# project tap ships a cask). A machine set up before the move keeps the old
+# formula's binaries linked, and they block the cask's, so swap the formula out first.
 swap_migrated_formulae() {
-  local formulae casks f name
+  local formulae casks f token name
   formulae="$(brew list --formula -1 2>/dev/null || true)"
   casks="$(brew list --cask -1 2>/dev/null || true)"
   for f in "$@"; do
-    while IFS= read -r name; do
+    while IFS= read -r token; do
+      name="${token##*/}"
       grep -qxF "$name" <<<"$formulae" || continue
       warn "${name} is installed as a formula, but ${f##*/} wants the cask; replacing it."
       run brew uninstall --formula "$name"
       # A cask installed while the formula was linked skipped linking its own binary.
-      if grep -qxF "$name" <<<"$casks"; then run brew reinstall --cask "$name"; fi
-    done < <(sed -nE 's/^cask "([^"/]+)".*/\1/p' "$f")
+      if grep -qxF "$name" <<<"$casks"; then run brew reinstall --cask "$token"; fi
+    done < <(cask_tokens "$f")
   done
   return 0
 }
 
-# Casks link their binaries into ${BREW_PREFIX}/bin. A tool installed there with
-# Homebrew's npm (`npm install -g @anthropic-ai/claude-code`, `@openai/codex`)
-# owns that link, and the cask install aborts with "already a Binary". Hand the
-# tool over to its cask.
-swap_npm_globals() {
-  local f tokens bin link pkg
+# Casks link their binaries into ${BREW_PREFIX}/bin, and the install aborts with
+# "It seems there is already a Binary" when something else holds the name:
+#  - a link from Homebrew's npm (`npm install -g @anthropic-ai/claude-code`,
+#    `@openai/codex`): uninstall the npm package, handing the tool to its cask;
+#  - a plain file copied there by hand (a downloaded tflint): Homebrew only
+#    ever links into bin, so move the file to the backup dir.
+free_cask_binaries() {
+  local f tokens token bin path link pkg
   for f in "$@"; do
-    tokens="$(sed -nE 's/^cask "([^"/]+)".*/\1/p' "$f")"
+    tokens=""
+    while IFS= read -r token; do
+      if tap_present "$token"; then tokens+="${token}"$'\n'; fi
+    done < <(cask_tokens "$f")
     [[ -n "$tokens" ]] || continue
-    # shellcheck disable=SC2086  # one cask token per word
+    # shellcheck disable=SC2086  # one cask token per line; IFS is newline
     while IFS= read -r bin; do
-      link="$(readlink "${BREW_PREFIX}/bin/${bin}" 2>/dev/null)" || continue
-      [[ "$link" == *lib/node_modules/* ]] || continue
-      pkg="${link#*lib/node_modules/}"
-      if [[ "$pkg" == @* ]]; then pkg="$(cut -d/ -f1-2 <<<"$pkg")"; else pkg="${pkg%%/*}"; fi
-      warn "${bin} comes from the npm package ${pkg}, but ${f##*/} installs it as a cask; replacing it."
-      if [[ -x "${BREW_PREFIX}/bin/npm" ]]; then
-        run "${BREW_PREFIX}/bin/npm" uninstall -g "$pkg"
-      else
-        run rm -f "${BREW_PREFIX}/bin/${bin}"  # npm itself is gone; the link is all that is left
+      path="${BREW_PREFIX}/bin/${bin}"
+      if [[ -L "$path" ]]; then
+        link="$(readlink "$path")"
+        [[ "$link" == *lib/node_modules/* ]] || continue
+        pkg="${link#*lib/node_modules/}"
+        if [[ "$pkg" == @* ]]; then pkg="$(cut -d/ -f1-2 <<<"$pkg")"; else pkg="${pkg%%/*}"; fi
+        warn "${bin} comes from the npm package ${pkg}, but ${f##*/} installs it as a cask; replacing it."
+        if [[ -x "${BREW_PREFIX}/bin/npm" ]]; then
+          run "${BREW_PREFIX}/bin/npm" uninstall -g "$pkg"
+        else
+          run rm -f "$path"  # npm itself is gone; the link is all that is left
+        fi
+      elif [[ -f "$path" ]]; then
+        warn "${path} is a file Homebrew doesn't manage, but ${f##*/} installs ${bin} as a cask; moving it to ${BACKUP_DIR}${path}."
+        run mkdir -p "${BACKUP_DIR}${BREW_PREFIX}/bin"
+        run mv "$path" "${BACKUP_DIR}${path}"
       fi
     done < <(brew info --json=v2 --cask $tokens 2>/dev/null \
       | jq -r '.casks[].artifacts[] | select(has("binary")) | (.target // (.binary[1].target? // .binary[0])) | split("/") | last')
@@ -366,8 +388,14 @@ step_bundle() {
     local f="${SCRIPT_DIR}/brewfiles/${m}.Brewfile"
     [[ -f "$f" ]] && files+=("$f")
   done
+  # Taps first, so the swaps below can read tap casks too (bundle would tap them anyway).
+  local tap
+  while IFS= read -r tap; do
+    if tap_installed "$tap"; then continue; fi
+    if (( DRY_RUN )); then log "[dry-run] would tap ${tap}"; else retry run brew tap "$tap"; fi
+  done < <(sed -nE 's/^tap "([^"/]+\/[^"/]+)".*/\1/p' "${files[@]}")
   swap_migrated_formulae "${files[@]}"
-  if command -v jq >/dev/null; then swap_npm_globals "${files[@]}"; fi
+  if command -v jq >/dev/null; then free_cask_binaries "${files[@]}"; fi
 
   local f
   for f in "${files[@]}"; do
@@ -668,8 +696,35 @@ step_ai() {
   seed_link "${cfg}/agents/AGENTS.md" "${HOME}/.codex/AGENTS.md"
   # Codex writes to config.toml itself (project trust, notices): copy once, never link.
   seed_copy "${cfg}/codex/config.toml" "${HOME}/.codex/config.toml"
-  # ~/.claude/settings.json is deliberately unmanaged: Claude Code (/config,
-  # /model) and iTerm2's Claude Code integration both write to it.
+  # Plugins enabled on claude.ai (Cowork's engineering, productivity, data, ...)
+  # otherwise sync into every Claude Code session, ~27 MCP servers with them.
+  # Plugins you install with /plugin are unaffected.
+  claude_setting_default syncClaudeAiPlugins false
+}
+
+# claude_setting_default KEY JSON-VALUE: add KEY to ~/.claude/settings.json only
+# if it's missing. The file is otherwise yours: Claude Code (/config, /model) and
+# iTerm2's Claude Code integration write to it, and a value already set is kept.
+claude_setting_default() {
+  local key="$1" value="$2" file="${HOME}/.claude/settings.json" tmp
+  if [[ -f "$file" ]] && jq -e --arg k "$key" 'has($k)' "$file" >/dev/null 2>&1; then
+    log "ok      ${file} (${key}: $(jq -c --arg k "$key" '.[$k]' "$file"))"
+    return 0
+  fi
+  if (( DRY_RUN )); then
+    log "[dry-run] would set ${key}: ${value} in ${file}"
+    return 0
+  fi
+  command -v jq >/dev/null || die "jq not found; did the bundle step run?"
+  tmp="$(mktemp "${file}.XXXXXX")"  # 0600, like the file Claude Code writes
+  if [[ -f "$file" ]]; then
+    jq --arg k "$key" --argjson v "$value" '.[$k] = $v' "$file" >"$tmp" \
+      || { rm -f "$tmp"; die "${file} is not a valid JSON object; fix it and rerun."; }
+  else
+    jq -n --arg k "$key" --argjson v "$value" '{($k): $v}' >"$tmp"
+  fi
+  mv "$tmp" "$file"
+  log "Set ${key}: ${value} in ${file}"
 }
 
 # ---------------------------------------------------------------------------

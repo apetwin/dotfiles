@@ -155,6 +155,12 @@ check_agent_file "$HOME/.claude/CLAUDE.md"
 check_agent_file "$HOME/.codex/AGENTS.md"
 # shellcheck disable=SC2088  # "~" is a display label here
 if [[ -f "$HOME/.codex/config.toml" ]]; then ok "~/.codex/config.toml" "present"; else bad "~/.codex/config.toml" "run: ./bootstrap.sh --only ai"; fi
+sync="$(jq -r 'if has("syncClaudeAiPlugins") then .syncClaudeAiPlugins else "unset" end' "$HOME/.claude/settings.json" 2>/dev/null || true)"
+case "$sync" in
+  false) ok "claude.ai plugin sync" "off" ;;
+  unset|"") bad "claude.ai plugin sync" "on by default: ./bootstrap.sh --only ai" ;;
+  *)     ok "claude.ai plugin sync" "on (syncClaudeAiPlugins: ${sync} in ~/.claude/settings.json)" ;;
+esac
 
 printf '\nHomebrew bundle\n'
 installed_formulae="$(brew list --formula -1 2>/dev/null || true)"
@@ -165,7 +171,7 @@ for bf in "$REPO/Brewfile" "$@"; do
   # bundle check calls this state satisfied, but the old formula's binary wins.
   while IFS= read -r c; do
     if grep -qxF "$c" <<<"$installed_formulae"; then bad "$c" "old formula shadows the cask: dot update"; fi
-  done < <(sed -nE 's/^cask "([^"/]+)".*/\1/p' "$bf")
+  done < <(sed -nE 's/^cask "([^"]*\/)?([^"/]+)".*/\2/p' "$bf")
 done
 
 printf '\nSecurity posture\n'

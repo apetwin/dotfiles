@@ -47,7 +47,11 @@ scripts/macos-defaults.sh user-scope preferences (opt-in module)
 
 Dotfiles are symlinked into `$HOME`; anything they replace is moved to
 `~/.local/state/bootstrap/backup/<timestamp>/`. Logs land in
-`~/.local/state/bootstrap/`.
+`~/.local/state/bootstrap/`. A cask can't install over something else in
+`/opt/homebrew/bin`, so bootstrap clears the way first: a tool installed there
+with Homebrew's npm (`claude`, `codex`) is uninstalled, a file copied there by
+hand (a downloaded `tflint`) goes to the same backup directory, and an old
+formula of the same name is uninstalled.
 
 ## Options
 
@@ -118,7 +122,7 @@ Left at iTerm2 defaults on purpose:
 | Install | `claude-code` cask (stable channel) | `codex` cask |
 | Updates | `dot update`. Homebrew installs never self-update | `dot update`. `check_for_update_on_startup = false` |
 | Global instructions | `~/.claude/CLAUDE.md` → `config/agents/AGENTS.md` | `~/.codex/AGENTS.md` → same file |
-| Settings | `~/.claude/settings.json` is not managed: `/config`, `/model` and iTerm2 write to it | `~/.codex/config.toml` copied once from `config/codex/`; Codex records trust and notices in it |
+| Settings | `~/.claude/settings.json` is yours: `/config`, `/model` and iTerm2 write to it. Bootstrap only adds `syncClaudeAiPlugins: false` when the key is missing | `~/.codex/config.toml` copied once from `config/codex/`; Codex records trust and notices in it |
 | Completions | n/a | zsh, from the cask |
 | Sign-in | `claude` | `codex` (ChatGPT account or API key) |
 
@@ -126,6 +130,14 @@ Left at iTerm2 defaults on purpose:
 guardrails: name the target and ask before anything that mutates infra, prefer
 plan/diff/dry-run, never create or print credentials. An existing
 `CLAUDE.md`/`AGENTS.md` is never replaced. `dot verify` reports it as yours.
+
+Plugins enabled on claude.ai (Cowork's engineering, productivity, data, …)
+normally sync into every Claude Code session and bring ~27 MCP servers with
+them (Slack, Asana, Snowflake, Amplitude, …). Bootstrap turns that off with
+`syncClaudeAiPlugins: false`. Plugins you install with `/plugin`, and skills
+and connectors from claude.ai, still load. To get the synced plugins back, set
+`"syncClaudeAiPlugins": true` in `~/.claude/settings.json`; bootstrap keeps a
+value that is already there.
 
 Non-interactive login shells (`zsh -lc`, which IDEs and agents use) get mise
 shims from `~/.zprofile`, so `terraform`, `python` and `node` resolve there too.
@@ -242,7 +254,9 @@ pre-commit install                  # once per clone: shellcheck, gitleaks, JSON
   `~/Library/Application Support/iTerm2/DynamicProfiles/dotfiles.json` and pick
   another default profile.
 - **Agent files:** remove the `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
-  symlinks; `~/.codex/config.toml` is yours to keep or delete.
+  symlinks; `~/.codex/config.toml` is yours to keep or delete. claude.ai
+  plugin sync: set `"syncClaudeAiPlugins": true` in `~/.claude/settings.json`
+  (deleting the key just lets the next run add `false` back).
 - **macOS defaults:** `defaults delete <domain> <key>` for any key the
   module printed.
 - **SSH key:** `ssh-add -d ~/.ssh/id_ed25519 && rm ~/.ssh/id_ed25519*`, then
