@@ -562,11 +562,11 @@ step_bundle() {
     if (( DRY_RUN )); then log "[dry-run] would tap ${tap}"; else retry run brew tap "$tap"; fi
   done < <(sed -nE 's/^tap "([^"/]+\/[^"/]+)".*/\1/p' "${files[@]}")
   swap_migrated_formulae "${files[@]}"
-  if command -v jq >/dev/null; then free_cask_binaries "${files[@]}"; fi
-
   local f
   for f in "${files[@]}"; do
     log "Bundle: ${f#"${SCRIPT_DIR}"/}"
+    # The core bundle installs jq on a fresh Mac, before component casks need it.
+    if command -v jq >/dev/null; then free_cask_binaries "$f"; fi
     if (( DRY_RUN )); then
       brew bundle check --file="$f" --verbose || true
     elif (( UPGRADE )); then
