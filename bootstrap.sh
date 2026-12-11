@@ -585,15 +585,29 @@ swap_migrated_formulae() {
 #  - a plain file copied there by hand (a downloaded tflint): Homebrew only
 #    ever links into bin, so move the file to the backup dir.
 free_cask_binaries() {
-  local f tokens token bin path link pkg
+  local f tokens token bins metadata bin path link pkg
   for f in "$@"; do
     tokens=""
+    bins=""
     while IFS= read -r token; do
-      if tap_present "$token"; then tokens+="${token}"$'\n'; fi
+      tap_present "$token" || continue
+      case "$token" in
+        # The tap's cask declares binary "tflint". Homebrew can refuse to
+        # load its metadata before the Brewfile grants trust for installation.
+        terraform-linters/tap/tflint) bins+=$'tflint\n' ;;
+        *) tokens+="${token}"$'\n' ;;
+      esac
     done < <(cask_tokens "$f")
-    [[ -n "$tokens" ]] || continue
-    # shellcheck disable=SC2086  # one cask token per line; IFS is newline
+    if [[ -n "$tokens" ]]; then
+      # shellcheck disable=SC2086  # one cask token per line; IFS is newline
+      metadata="$(brew info --json=v2 --cask $tokens)" ||
+        die "Could not read Homebrew cask metadata for ${f##*/}"
+      bin="$(jq -r '.casks[].artifacts[] | select(has("binary")) | (.target // (.binary[1].target? // .binary[0])) | split("/") | last' <<<"$metadata")" ||
+        die "Could not parse Homebrew cask metadata for ${f##*/}"
+      bins+="$bin"
+    fi
     while IFS= read -r bin; do
+      [[ -n "$bin" ]] || continue
       path="${BREW_PREFIX}/bin/${bin}"
       if [[ -L "$path" ]]; then
         link="$(readlink "$path")"
@@ -611,8 +625,7 @@ free_cask_binaries() {
         run mkdir -p "${BACKUP_DIR}${BREW_PREFIX}/bin"
         run mv "$path" "${BACKUP_DIR}${path}"
       fi
-    done < <(brew info --json=v2 --cask $tokens 2>/dev/null \
-      | jq -r '.casks[].artifacts[] | select(has("binary")) | (.target // (.binary[1].target? // .binary[0])) | split("/") | last')
+    done <<<"$bins"
   done
   return 0
 }
@@ -636,11 +649,11 @@ step_bundle() {
     if (( DRY_RUN )); then log "[dry-run] would tap ${tap}"; else retry run brew tap "$tap"; fi
   done < <(sed -nE 's/^tap "([^"/]+\/[^"/]+)".*/\1/p' "${files[@]}")
   swap_migrated_formulae "${files[@]}"
-  if command -v jq >/dev/null; then free_cask_binaries "${files[@]}"; fi
-
   local f
   for f in "${files[@]}"; do
     log "Bundle: ${f#"${SCRIPT_DIR}"/}"
+    # The core bundle installs jq on a fresh Mac, before component casks need it.
+    if command -v jq >/dev/null; then free_cask_binaries "$f"; fi
     if (( DRY_RUN )); then
       brew bundle check --file="$f" --verbose || true
     elif (( UPGRADE )); then
