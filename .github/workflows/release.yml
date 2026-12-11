@@ -182,7 +182,7 @@ jobs:
             echo "- **full** — every component."
             echo "- **light** — open-source tools only (licences: \`licenses/allowed.txt\`). No Terraform, Claude Code, VS Code, Raycast, nmap or Tailscale; OpenTofu stands in for Terraform."
             echo
-            echo "Unpack, then \`./bootstrap.sh --dry-run\` and \`./bootstrap.sh\`. Check the download with \`shasum -a 256 -c SHA256SUMS\`."
+            echo "\`install.sh\` downloads a package, checks it and starts bootstrap (README: Releases). By hand: unpack, then \`./bootstrap.sh --dry-run\` and \`./bootstrap.sh\`. Check the download with \`shasum -a 256 -c SHA256SUMS\`."
             echo "\`versions-*.tsv\` list what a fresh install got on the release day, with each tool's licence."
             echo
             echo "## Upstream changes since ${PREV:-the beginning}"
@@ -190,7 +190,7 @@ jobs:
             if [[ -s updates.md ]]; then cat updates.md; else echo "None."; fi
           } > notes.md
           assets=(dist/dotfiles-full-"$VERSION".tar.gz dist/dotfiles-light-"$VERSION".tar.gz
-            dist/SHA256SUMS dist/versions-full.tsv dist/versions-light.tsv)
+            dist/SHA256SUMS dist/versions-full.tsv dist/versions-light.tsv install.sh)
           if gh release view "$VERSION" >/dev/null 2>&1; then
             # Re-run of a pushed tag: replace the assets, keep the release.
             gh release upload "$VERSION" --clobber "${assets[@]}"

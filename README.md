@@ -45,6 +45,7 @@ scripts/check-brewfiles.sh  upstream drift check for every Brewfile entry (CI)
 scripts/macos-defaults.sh user-scope preferences (macos-defaults component)
 scripts/inventory.sh      every tool with its upstream version and licence; --check is the licence gate
 scripts/package.sh        builds the full and light release packages
+install.sh                downloads a release package, checks it, unpacks it, starts bootstrap
 licenses/                 allowed.txt (licences the light profile accepts), reviewed.tsv (hand-checked ones)
 .github/                  CI (lint, licence gate, dry runs), weekly release, e2e install, Dependabot
 ```
@@ -173,6 +174,42 @@ it publishes a release tagged `vYYYY.MM.DD` with:
 | `dotfiles-light-<version>.tar.gz` | the same without the restricted components' Brewfiles and runtimes. Its `bootstrap.sh` does not offer them, so it cannot install a tool that is not open source |
 | `versions-full.tsv`, `versions-light.tsv` | component, licence class, kind, tool, version, licence |
 | `SHA256SUMS` | checksums of the two packages |
+| `install.sh` | the installer below |
+
+### Install from a release
+
+`install.sh` is for a Mac with no checkout of this repo. It finds the newest
+release, downloads the package, checks it against `SHA256SUMS`, unpacks it to
+`~/dotfiles` and starts `bootstrap.sh`. It needs only what macOS ships.
+
+```bash
+# while the repo is private: a fine-grained token with read access to this repo's Contents
+export GH_TOKEN=...
+curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+  https://api.github.com/repos/apetwin/dotfiles/contents/install.sh | bash -s -- --profile light
+
+# with gh signed in
+gh release download -R apetwin/dotfiles --pattern install.sh --output - | bash -s -- --profile light
+
+# once the repo is public
+curl -fsSL https://github.com/apetwin/dotfiles/releases/latest/download/install.sh | bash -s -- --profile light
+```
+
+| Option | Effect |
+|---|---|
+| `--profile full\|light` | which package; default `full` |
+| `--version TAG` | a specific release; default the newest |
+| `--dir PATH` | where it goes; default `~/dotfiles` |
+| `--no-bootstrap` | unpack only |
+| `-- ARGS` | passed to `bootstrap.sh`, e.g. `-- --dry-run` |
+
+Run it again to move to a newer release: the previous package is kept beside
+the new one as `~/dotfiles.<version>.<timestamp>`, so anything you edited in it
+(a `mise use -g` pin, say) is still there to copy over. It refuses to unpack
+over a git checkout or a directory that is not a dotfiles package. The script
+hands the token to `curl` through a file descriptor, never on a command line. The
+checksum catches a broken or swapped download; it is not a signature, since
+both files come from the same release.
 
 Versions, and how to get a package:
 
