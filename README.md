@@ -47,6 +47,7 @@ scripts/inventory.sh      every tool with its upstream version and licence; --ch
 scripts/package.sh        builds the full and light release packages
 install.sh                downloads a release package, checks it, unpacks it, starts bootstrap
 licenses/                 allowed.txt (licences the light profile accepts), reviewed.tsv (hand-checked ones)
+LICENSE                   MIT, for this repo's own scripts and config (not the tools it installs)
 .github/                  CI (lint, licence gate, dry runs), weekly release, e2e install, Dependabot
 ```
 
@@ -430,3 +431,8 @@ pre-commit install                  # once per clone: shellcheck, gitleaks, JSON
   remove it from GitHub.
 - **Everything:** Homebrew ships its own uninstaller in the same repo as the
   installer; download and review it the same way before running.
+
+## License
+
+The scripts and configuration in this repo are under the [MIT License](LICENSE).
+The tools it installs keep their own licences; `dot inventory` lists them.
