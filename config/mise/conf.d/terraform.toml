@@ -1,0 +1,5 @@
+# Component terraform: HashiCorp Terraform (linked by bootstrap while terraform is selected).
+# BUSL-1.1 since 1.6: source-available, not open source, so the light profile
+# leaves it out and uses OpenTofu (the iac component) alone.
+[tools]
+terraform = "latest"

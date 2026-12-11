@@ -11,6 +11,7 @@ manages runtimes, Colima runs containers, and no secret ever touches this repo.
 git clone https://github.com/apetwin/dotfiles.git ~/dotfiles && cd ~/dotfiles
 ./bootstrap.sh --dry-run          # see what would change
 ./bootstrap.sh                    # a checklist picks components first; ~15 min on a fresh machine
+./bootstrap.sh --profile light    # or: open-source tools only (see Profiles)
 exec zsh                          # or open iTerm2: the "Dotfiles" profile is the default
 dot verify                        # re-run any time
 ```
@@ -36,13 +37,16 @@ config/iterm2/            Dynamic Profile: font, colors, Option-as-Esc+, notific
 config/agents/AGENTS.md   global instructions shared by Claude Code and Codex
 config/codex/config.toml  Codex starting config (copied once, then Codex owns it)
 config/git/               config, ignore, local.example (identity is copied, never committed)
-config/mise/config.toml   mise settings; global runtimes in conf.d/<component>.toml (iac, languages)
+config/mise/config.toml   mise settings; global runtimes in conf.d/<component>.toml (iac, terraform, languages)
 config/ssh/config         no keys; private hosts go in ~/.ssh/config.d/*.conf
 scripts/verify.sh         post-install checks
 scripts/check-updates.sh  pending-update report (weekly LaunchAgent, `dot check`)
 scripts/check-brewfiles.sh  upstream drift check for every Brewfile entry (CI)
 scripts/macos-defaults.sh user-scope preferences (macos-defaults component)
-.github/                  CI (lint, Brewfile drift, dry run) and Dependabot
+scripts/inventory.sh      every tool with its upstream version and licence; --check is the licence gate
+scripts/package.sh        builds the full and light release packages
+licenses/                 allowed.txt (licences the light profile accepts), reviewed.tsv (hand-checked ones)
+.github/                  CI (lint, licence gate, dry runs), weekly release, e2e install, Dependabot
 ```
 
 Dotfiles are symlinked into `$HOME`; anything they replace is moved to
@@ -61,10 +65,11 @@ formula of the same name is uninstalled.
 | `--dry-run` | Print every command; run `brew bundle check` instead of installing. Read-only |
 | `--yes` | Skip confirmations. Never generates a passphrase-less SSH key |
 | `--upgrade` | Also upgrade Brewfile packages and mise runtimes, then `brew cleanup` (`dot update` uses this) |
+| `--profile full\|light` | Start from a preset (see Profiles). Replaces saved choices; `--with`/`--without` still apply on top. Saved |
 | `--with a,b` / `--without a,b` | Select or unselect components without the checklist. Saved to `~/.config/dotfiles/modules` |
 | `--only STEP` | Run preflight plus one step (`bundle`, `dotfiles`, `iterm2`, `ai`, …) |
 | `--skip STEP,STEP` | Leave steps out, e.g. `--skip colima` where no VM can run |
-| `--list-modules` | Show every component: tier, and whether it is selected |
+| `--list-modules` | Show every component: tier, licence class (`*` = not open source), and whether it is selected |
 | `--print-modules` | Print the selected components (used by `dot verify` and `dot check`) |
 
 ## Components
@@ -87,18 +92,22 @@ saved choices, or the defaults.
 | Containers & Kubernetes | `containers` | recommended | Colima, docker, compose, buildx, credential helper, trivy |
 | | `kubernetes` | recommended | kubectl, helm, k9s, kubectx, kustomize, stern, argocd |
 | | `k8s-local` | optional | kind, krew, kubeconform (needs `containers`, `kubernetes`) |
-| IaC & languages | `iac` | recommended | terraform, opentofu, terragrunt (mise); tflint, terraform-docs, sops, age |
+| IaC & languages | `iac` | recommended | opentofu, terragrunt (mise); tflint, terraform-docs, sops, age |
+| | `terraform` * | recommended | terraform (mise). BUSL-1.1: source-available, not open source |
 | | `languages` | recommended | python, node, go (mise); uv |
 | | `java` | optional | Temurin 21 |
-| AI | `ai` | recommended | Claude Code, Codex, shared agent instructions |
+| AI | `ai` * | recommended | Claude Code (proprietary), Codex, shared agent instructions |
 | | `ai-extra` | optional | OpenCode, Ollama |
-| Apps & system | `editors` | recommended | VS Code |
-| | `toolbox` | recommended | yq, httpie, psql, btop, mtr, nmap, doggo, watch, tree, wget |
+| Apps & system | `editors` * | recommended | VS Code (Microsoft's proprietary build) |
+| | `toolbox` | recommended | yq, httpie, psql, btop, mtr, doggo, watch, tree, wget |
 | | `db-gui` | optional | pgcli, DBeaver |
-| | `net-deep` | optional | Wireshark, Tailscale (privileged helper, system extension) |
-| | `raycast` | recommended | Raycast |
+| | `net-deep` * | optional | Wireshark, nmap, Tailscale (privileged helper, system extension). nmap's NPSL and Tailscale's app are not open source |
+| | `raycast` * | recommended | Raycast (proprietary) |
 | | `maintenance` | recommended | weekly update check with a macOS notification |
 | | `macos-defaults` | optional | Finder, Dock and keyboard preferences (user scope) |
+
+\* has a tool that is not open source: a *restricted* component, left out of
+the light profile.
 
 `core` is what the shell, git and bootstrap configs rely on, so it can't be
 unselected. Recommended components start selected, optional ones don't.
@@ -112,6 +121,82 @@ defaults. Nothing is uninstalled; the run prints the `brew uninstall` command
 for what is still there. Saved choices beat defaults, and a component added to
 the repo later starts at its default.
 
+## Profiles: full and light
+
+A profile is a preset over the components.
+
+| Profile | Starts from | For |
+|---|---|---|
+| `full` (default) | every recommended component | your own Mac |
+| `light` | the recommended components that are open source: everything above without `terraform`, `ai`, `editors` and `raycast` | a Mac where only open-source tools are allowed, or a setup to hand to someone else |
+
+```bash
+./bootstrap.sh --profile light              # 13 components, OpenTofu instead of Terraform
+./bootstrap.sh --profile light --with ai    # light, plus one restricted component you accept
+dot inventory                               # every tool: version upstream, licence
+dot inventory --check                       # the licence gate CI runs
+```
+
+The profile is saved with the choices, so a component added to the repo later
+follows it. In the light profile `tf` runs OpenTofu, and the open agents
+(OpenCode, Ollama) are in `ai-extra`.
+
+What "open source" means here is written down in `licenses/allowed.txt`:
+OSI-approved licences, permissive and copyleft, plus curl's MIT-style one.
+Source-available licences (Terraform's BUSL, nmap's NPSL) and proprietary
+ones (Claude Code, VS Code, Raycast, Tailscale's app) are not on it. GPL tools
+are allowed because you run them, you don't link or ship them; delete those
+lines if your policy says otherwise and `dot inventory --check` shows what has
+to move.
+
+Each component is marked `open` or `restricted` in `bootstrap.sh`, and the gate
+holds the marking to the list: every tool in an open component must have an
+allowed licence. Homebrew supplies the licence for formulae. Casks and mise
+runtimes have none in their metadata, so those are recorded by hand in
+`licenses/reviewed.tsv`, next to the GitHub repo each comes from. The weekly
+run asks GitHub whether the licence it detects there has changed, which is how
+a relicensing like Terraform's gets noticed. Limits: the tools Homebrew pulls
+in as dependencies are not checked, and this is a licence inventory, not legal
+advice.
+
+## Releases
+
+`.github/workflows/release.yml` runs every Monday. It checks that every
+Brewfile entry still resolves, runs the licence gate, dry-runs both profiles
+and records what a fresh install would get that day. When something changed
+since the last release (a commit here, or a new upstream version of any tool)
+it publishes a release tagged `vYYYY.MM.DD` with:
+
+| Asset | What |
+|---|---|
+| `dotfiles-full-<version>.tar.gz` | the whole repo |
+| `dotfiles-light-<version>.tar.gz` | the same without the restricted components' Brewfiles and runtimes. Its `bootstrap.sh` does not offer them, so it cannot install a tool that is not open source |
+| `versions-full.tsv`, `versions-light.tsv` | component, licence class, kind, tool, version, licence |
+| `SHA256SUMS` | checksums of the two packages |
+
+Versions, and how to get a package:
+
+```bash
+git tag -s v1.2.0 -m v1.2.0 && git push origin v1.2.0   # your own version: always published
+gh workflow run release.yml -f version=v1.2.0            # the same, the workflow creates the tag
+gh workflow run release.yml -f publish=false             # build only; nothing is released
+gh release download --pattern 'dotfiles-light-*.tar.gz'  # newest release (add a tag for an older one)
+gh run download <run-id>                                 # packages of any run, kept 30 days
+```
+
+Weekly releases are named after the date; a version you choose can be any
+`v1.2.0`-style tag, with an optional `-rc.1` suffix. The repo is private, so
+downloads need `gh` (or a browser) signed in with access to it.
+
+The release notes list the tools whose version changed. Versions are not
+pinned: a package installs whatever is current when you run it, and the
+manifest says what that was on release day. Unpack one and run
+`./bootstrap.sh`; `dot version` prints its version, and `dot update` upgrades
+the packages without pulling (there is no git checkout to pull). Build the
+packages locally with `scripts/package.sh <version>` (into `dist/`). Run the
+workflow by hand from the Actions tab too; there `force` publishes a dated
+release even when nothing changed.
+
 ## Keeping it current
 
 | What | How |
@@ -119,7 +204,7 @@ the repo later starts at its default.
 | Everything, on demand | `dot update`: `git pull --ff-only` (skipped when the repo has local changes), then `bootstrap.sh --upgrade`. New Brewfile entries get installed, listed packages and casks (Claude Code and Codex included) and mise runtimes get upgraded, then `brew cleanup` |
 | What's pending | `dot check`: new repo commits, outdated Homebrew packages, unsatisfied Brewfiles, outdated mise runtimes. Installs nothing |
 | Weekly reminder | `maintenance` component: a user LaunchAgent (`local.dotfiles.check`) runs `dot check` on Mondays at 10:00 and posts a macOS notification when something is pending. Log: `~/.local/state/bootstrap/check.log`. Remove it with `./bootstrap.sh --without maintenance` |
-| Upstream drift | CI runs `scripts/check-brewfiles.sh` weekly. It fails when a formula or cask was removed, renamed, deprecated or disabled, moved from formula to cask (as `azure-cli` did in 2026-10), or when a third-party entry lacks `trusted: true`. Names are resolved against the official repos, as on a fresh Mac |
+| Upstream drift | The weekly release run and CI run `scripts/check-brewfiles.sh`. It fails when a formula or cask was removed, renamed, deprecated or disabled, moved from formula to cask (as `azure-cli` did in 2026-10), or when a third-party entry lacks `trusted: true`. Names are resolved against the official repos, as on a fresh Mac |
 | Real install | `.github/workflows/e2e.yml` runs `bootstrap.sh --yes --skip colima` on a hosted macOS runner (a Mac these dotfiles never touched): `dot verify` must pass, a second run must change nothing, a signed commit must verify, and an iTerm2 screenshot is attached. Runs when the install changes, monthly, or on demand (~20-30 macOS minutes) |
 | Repo tooling | Dependabot bumps the SHA-pinned GitHub Actions; `pre-commit autoupdate` bumps hook revs |
 
@@ -181,7 +266,7 @@ value that is already there.
 
 Non-interactive login shells (`zsh -lc`, which IDEs and agents use) get mise
 shims from `~/.zprofile`, so `terraform`, `python` and `node` resolve there too.
-`ai-extra` adds OpenCode and Ollama.
+`ai-extra` adds OpenCode and Ollama, both open source.
 
 ## Privileges and security settings
 
@@ -229,11 +314,12 @@ git-ignored. Encrypted-at-rest files use `sops` + `age`.
   completions (`kubectl`, `helm`, `az`, `codex`, …), which compinit loads on first
   Tab. Nothing is git-cloned at shell level, so there is nothing to SHA-pin.
 - **mise replaces tfswitch/tfenv/pyenv/nvm.** Global defaults in
-  `config/mise/conf.d/` (`iac.toml`, `languages.toml`), linked into
+  `config/mise/conf.d/` (`iac.toml`, `terraform.toml`, `languages.toml`), linked into
   `~/.config/mise/conf.d/` while their component is selected;
   `mise use -g` pins land in `config/mise/config.toml` and win. Per repo, `.mise.toml` or a legacy
   `.terraform-version` wins. `mise use terraform@1.9` in a repo is the new
-  `tfswitch`. Terraform and OpenTofu are both installed; `tf` aliases Terraform.
+  `tfswitch`. Terraform and OpenTofu are both installed in the full profile;
+  `tf` runs Terraform when it is there and OpenTofu otherwise.
   `CHECKPOINT_DISABLE=1` stops HashiCorp tools from calling home.
 - **Colima, not Docker Desktop or OrbStack.** Free for corporate use, no GUI,
   Virtualization.framework (`--vm-type vz`, virtiofs mounts), no kernel
@@ -276,6 +362,7 @@ git log --show-signature -1      # after your first signed commit
 ```bash
 dot update                          # pull + install/upgrade everything this repo manages
 dot check                           # what's pending, without changing anything
+dot inventory                       # every tool with its upstream version and licence
 brewup                              # alias: brew update && upgrade && cleanup (all of Homebrew)
 dot brewfile | brew bundle cleanup --file=-   # list packages no selected component installs
 pre-commit install                  # once per clone: shellcheck, gitleaks, JSON/TOML/YAML checks

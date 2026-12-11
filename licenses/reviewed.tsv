@@ -1,0 +1,28 @@
+# Licences Homebrew cannot tell us: casks and mise runtimes carry no licence
+# field, and a few formulae have one SPDX cannot express. Reviewed by hand.
+# Tab-separated: kind, name (as in the Brewfile or mise file), licence (SPDX
+# expression, or Proprietary), GitHub repo, licence GitHub detects there, note.
+# `scripts/inventory.sh --check --remote` fails when GitHub detects something
+# else than recorded: that is how a relicensing (Terraform, 2023) gets noticed.
+# "-" means no public source repo to watch.
+cask	azure-cli	MIT	Azure/azure-cli	MIT
+cask	claude-code	Proprietary	-	-	Anthropic commercial terms
+cask	codex	Apache-2.0	openai/codex	Apache-2.0
+cask	dbeaver-community	Apache-2.0	dbeaver/dbeaver	Apache-2.0
+cask	font-jetbrains-mono-nerd-font	OFL-1.1	JetBrains/JetBrainsMono	OFL-1.1	Nerd Fonts patch of JetBrains Mono
+cask	gcloud-cli	Apache-2.0	-	-	LICENSE file in the SDK; using Google Cloud itself is under Google's terms
+cask	iterm2	GPL-2.0-or-later	gnachman/iTerm2	GPL-2.0
+cask	raycast	Proprietary	-	-	freeware, closed source
+cask	session-manager-plugin	Apache-2.0	aws/session-manager-plugin	Apache-2.0
+cask	tailscale-app	Proprietary	-	-	the macOS app is closed source (the daemon is BSD-3-Clause)
+cask	temurin@21	GPL-2.0-only WITH Classpath-exception-2.0	adoptium/jdk21u	GPL-2.0
+cask	terraform-linters/tap/tflint	MPL-2.0	terraform-linters/tflint	MPL-2.0
+cask	visual-studio-code	Proprietary	-	-	Microsoft's build; the microsoft/vscode source is MIT
+cask	wireshark-app	GPL-2.0-or-later	wireshark/wireshark	GPL-2.0
+brew	nmap	LicenseRef-NPSL	nmap/nmap	NOASSERTION	Nmap Public Source License: source-available, not OSI-approved
+mise	go	BSD-3-Clause	golang/go	BSD-3-Clause
+mise	node	MIT	nodejs/node	NOASSERTION
+mise	opentofu	MPL-2.0	opentofu/opentofu	MPL-2.0
+mise	python	PSF-2.0	python/cpython	NOASSERTION
+mise	terraform	BUSL-1.1	hashicorp/terraform	NOASSERTION	source-available since 1.6
+mise	terragrunt	MIT	gruntwork-io/terragrunt	MIT

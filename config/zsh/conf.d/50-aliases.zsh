@@ -8,7 +8,8 @@ if (( $+commands[eza] )); then
 fi
 (( $+commands[bat] )) && alias cat="bat --paging=never"
 alias rg="rg --smart-case"
-alias tf="terraform"
+# tf is Terraform where it is installed, OpenTofu otherwise (the light profile).
+function tf { if (( $+commands[terraform] )); then terraform "$@"; else tofu "$@"; fi }
 alias tg="terragrunt"
 alias tofu-plan="tofu plan -out=tfplan"
 alias dc="docker compose"

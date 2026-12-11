@@ -167,9 +167,11 @@ if on kubernetes; then
   if on k8s-local; then check kind; check kubectl-krew; check kubeconform; fi
 fi
 
-if on iac; then
+if on iac || on terraform; then
   section "IaC (terraform, tofu, terragrunt from mise)"
-  check_mise terraform version
+fi
+if on terraform; then check_mise terraform version; fi
+if on iac; then
   check_mise tofu version
   check_mise terragrunt --version
   check tflint tflint --version
@@ -221,9 +223,9 @@ if on ai-extra; then check opencode opencode --version; check ollama; fi
 if on editors || on toolbox || on db-gui || on net-deep || on raycast; then
   section "Apps & tools"
   if on editors; then check_app "Visual Studio Code"; fi
-  if on toolbox; then for t in http yq btop mtr nmap doggo watch tree wget; do check "$t"; done; fi
+  if on toolbox; then for t in http yq btop mtr doggo watch tree wget; do check "$t"; done; fi
   if on db-gui; then check pgcli; check_app DBeaver; fi
-  if on net-deep; then check_app Wireshark; check_app Tailscale; fi
+  if on net-deep; then check nmap; check_app Wireshark; check_app Tailscale; fi
   if on raycast; then check_app Raycast; fi
 fi
 

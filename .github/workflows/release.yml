@@ -1,0 +1,204 @@
+name: release
+
+# Builds the downloadable packages (full and light) and publishes them as a
+# versioned GitHub release. Three ways in:
+#   - push a tag:  git tag -s v1.2.0 -m v1.2.0 && git push origin v1.2.0
+#   - Actions tab > release > Run workflow, with a version (the tag is created)
+#   - the weekly schedule, which names the release after the date (vYYYY.MM.DD)
+#     and publishes only when something changed
+# Every run also attaches the packages to the workflow run (kept 30 days), so a
+# build can be downloaded and tried without publishing: gh run download <run-id>
+#
+# Weekly: check every tool upstream (still there, still under the same licence),
+# record the versions a fresh install gets today, and publish the full and light
+# packages when something changed since the last release: a commit here, or a
+# new upstream version. Nothing is pinned, so a release is a dated snapshot:
+# "these versions installed cleanly from this commit".
+on:
+  schedule:
+    # Mondays, before the Macs' own 10:00 update check.
+    - cron: "17 6 * * 1"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, e.g. v1.2.0 (empty: today's date, vYYYY.MM.DD)"
+        type: string
+        default: ""
+      force:
+        description: Publish a dated release even when nothing changed since the last one
+        type: boolean
+        default: false
+      publish:
+        description: Publish a release (off = build only; download the packages from the run)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Apple Silicon runner: Homebrew resolves names as a fresh Mac does.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # create the tag and the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }} # mise lists releases through the GitHub API
+      FORCE: ${{ inputs.force }}
+      PUBLISH: ${{ inputs.publish }}
+      VERSION_INPUT: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # commits since the last release tag
+
+      # A pushed tag or a version typed into the form is an explicit release: it is
+      # always published. Without one the version is the date.
+      - name: Version
+        id: version
+        run: |
+          explicit=false
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$GITHUB_REF_NAME"; explicit=true
+          elif [[ -n "$VERSION_INPUT" ]]; then
+            version="$VERSION_INPUT"; explicit=true
+          else
+            version="v$(date -u +%Y.%m.%d)"
+            # A second dated release on the same day gets the run number appended.
+            if gh release view "$version" >/dev/null 2>&1; then version="${version}.${GITHUB_RUN_NUMBER}"; fi
+          fi
+          # It becomes a tag and part of file names: v, then dotted numbers, then an optional -suffix.
+          if [[ ! "$version" =~ ^v[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::version must look like v1.2.0, v2026.12.11 or v1.3.0-rc.1 (got: ${version})"; exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" != tag ]] && gh release view "$version" >/dev/null 2>&1; then
+            echo "::error::release ${version} already exists"; exit 1
+          fi
+          echo "Version: ${version} (explicit: ${explicit})" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "version=${version}"; echo "explicit=${explicit}"; } >> "$GITHUB_OUTPUT"
+
+      - name: Brewfile entries still resolve upstream
+        run: |
+          brew update --quiet
+          scripts/check-brewfiles.sh --taps
+
+      - name: Licence gate (open components; GitHub-detected licences unchanged)
+        run: scripts/inventory.sh --check --remote
+
+      - name: Dry run, both profiles
+        run: |
+          ./bootstrap.sh --dry-run --yes --with k8s-local,java,ai-extra,db-gui,net-deep,macos-defaults
+          ./bootstrap.sh --dry-run --yes --profile light --with k8s-local,java,ai-extra,db-gui,macos-defaults
+
+      - name: Version manifests (what a fresh install gets today)
+        run: |
+          brew install --quiet mise
+          mkdir -p dist
+          scripts/inventory.sh --tsv --profile full  > dist/versions-full.tsv
+          scripts/inventory.sh --tsv --profile light > dist/versions-light.tsv
+          column -t -s "$(printf '\t')" dist/versions-full.tsv
+
+      - name: What changed since the last release
+        id: diff
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          EXPLICIT: ${{ steps.version.outputs.explicit }}
+        run: |
+          # The newest release that is not this one (a pushed tag may be re-run).
+          prev="$(gh release list --limit 20 --json tagName --jq "[.[] | select(.tagName != \"${VERSION}\")][0].tagName // empty" 2>/dev/null || true)"
+          commits=0; updates=0
+          : > updates.md
+          if [[ -z "$prev" ]]; then
+            echo "First release." > updates.md
+            changed=true
+          else
+            mkdir -p prev
+            gh release download "$prev" --pattern versions-full.tsv --dir prev || true
+            commits="$(git rev-list --count "${prev}..HEAD")"
+            if [[ -f prev/versions-full.tsv ]]; then
+              # kind+name -> version; print additions, removals and version changes.
+              awk -F'\t' '
+                FNR == NR { old[$3 " " $4] = $5; next }
+                { k = $3 " " $4; seen[k] = 1
+                  if (!(k in old)) printf "- %s %s (new)\n", $4, $5
+                  else if (old[k] != $5) printf "- %s %s → %s\n", $4, old[k], $5 }
+                END { for (k in old) if (!(k in seen)) { split(k, p, " "); printf "- %s (removed)\n", p[2] } }
+              ' prev/versions-full.tsv dist/versions-full.tsv | sort > updates.md
+              updates="$(wc -l < updates.md | tr -d ' ')"
+            else
+              echo "(no manifest in ${prev} to compare with)" > updates.md
+              updates=1
+            fi
+            if (( commits > 0 || updates > 0 )) || [[ "$FORCE" == true ]]; then changed=true; else changed=false; fi
+          fi
+          if [[ "$EXPLICIT" == true ]]; then changed=true; fi
+          if [[ "$PUBLISH" == false ]]; then changed=false; fi
+          echo "Previous release: ${prev:-none}; commits since: ${commits}; upstream changes: ${updates}; publish: ${changed}" | tee -a "$GITHUB_STEP_SUMMARY"
+          cat updates.md | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "changed=${changed}"; echo "prev=${prev}"; } >> "$GITHUB_OUTPUT"
+
+      - name: Build the packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/package.sh "$VERSION" dist
+
+      - name: The light package installs nothing restricted (unpack, gate, dry run)
+        run: |
+          mkdir -p "$RUNNER_TEMP/light" && tar -xzf dist/dotfiles-light-*.tar.gz -C "$RUNNER_TEMP/light"
+          cd "$RUNNER_TEMP"/light/dotfiles-light-*
+          ./bootstrap.sh --print-components | awk -F'\t' '$3 != "open" { bad = 1; print } END { exit bad }'
+          scripts/inventory.sh --check
+          ./bootstrap.sh --dry-run --yes
+          bin/dot version
+
+      - name: Attach the packages to this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dotfiles-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/versions-*.tsv
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREV: ${{ steps.diff.outputs.prev }}
+        run: |
+          {
+            echo "Two packages from the same commit:"
+            echo
+            echo "- **full** — every component."
+            echo "- **light** — open-source tools only (licences: \`licenses/allowed.txt\`). No Terraform, Claude Code, VS Code, Raycast, nmap or Tailscale; OpenTofu stands in for Terraform."
+            echo
+            echo "Unpack, then \`./bootstrap.sh --dry-run\` and \`./bootstrap.sh\`. Check the download with \`shasum -a 256 -c SHA256SUMS\`."
+            echo "\`versions-*.tsv\` list what a fresh install got on the release day, with each tool's licence."
+            echo
+            echo "## Upstream changes since ${PREV:-the beginning}"
+            echo
+            if [[ -s updates.md ]]; then cat updates.md; else echo "None."; fi
+          } > notes.md
+          assets=(dist/dotfiles-full-"$VERSION".tar.gz dist/dotfiles-light-"$VERSION".tar.gz
+            dist/SHA256SUMS dist/versions-full.tsv dist/versions-light.tsv)
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            # Re-run of a pushed tag: replace the assets, keep the release.
+            gh release upload "$VERSION" --clobber "${assets[@]}"
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            gh release create "$VERSION" --verify-tag --title "$VERSION" \
+              --notes-file notes.md --generate-notes "${assets[@]}"
+          else
+            gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" \
+              --notes-file notes.md --generate-notes "${assets[@]}"
+          fi
+          echo "Published: $(gh release view "$VERSION" --json url --jq .url)" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,5 @@
 # Component iac: global IaC runtimes (linked by bootstrap while iac is selected).
+# Terraform is its own component (terraform.toml): its licence is not open source.
 [tools]
-terraform = "latest"
 opentofu = "latest"
 terragrunt = "latest"
