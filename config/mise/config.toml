@@ -1,5 +1,5 @@
 # ~/.config/mise/config.toml — global settings. Global runtimes live in
-# conf.d/<component>.toml (iac, languages), which bootstrap links into
+# conf.d/<component>.toml (iac, terraform, languages), which bootstrap links into
 # ~/.config/mise/conf.d/ only while that component is selected.
 # Repos override with their own .mise.toml (or .terraform-version /
 # .python-version / .nvmrc / .go-version).

@@ -18,7 +18,9 @@ pending=()
 printf '[%s] dotfiles update check\n' "$(date '+%F %T')"
 
 # 1. This repo
-if git -C "$REPO" fetch --quiet 2>/dev/null; then
+if [[ ! -e "$REPO/.git" ]]; then
+  echo "  dotfiles: release package $(cat "$REPO/VERSION" 2>/dev/null || echo '?'); newer ones are on the releases page"
+elif git -C "$REPO" fetch --quiet 2>/dev/null; then
   behind="$(git -C "$REPO" rev-list --count 'HEAD..@{upstream}' 2>/dev/null || echo 0)"
   (( behind == 0 )) || pending+=("dotfiles: ${behind} new commit(s)")
 else

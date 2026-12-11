@@ -1,5 +1,5 @@
-# Component: iac — terraform, opentofu and terragrunt come from mise
-# (config/mise/conf.d/iac.toml); these are the helpers around them.
+# Component: iac — opentofu and terragrunt come from mise (config/mise/conf.d/iac.toml),
+# terraform from the terraform component; these are the helpers around them.
 
 # Homebrew 7 only loads untrusted third-party tap entries when named on the
 # command line: they install, but `brew outdated`/`brew upgrade` silently skip

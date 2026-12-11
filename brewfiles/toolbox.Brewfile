@@ -4,7 +4,6 @@ brew "libpq"          # psql; keg-only, PATH handled in zsh conf.d
 brew "yq"
 brew "btop"
 brew "mtr"
-brew "nmap"
 brew "doggo"
 brew "watch"
 brew "tree"

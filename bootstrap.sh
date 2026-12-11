@@ -6,7 +6,8 @@
 #
 # Usage:
 #   ./bootstrap.sh [--dry-run] [--yes] [--upgrade] [--with MOD,MOD] [--without MOD,MOD]
-#                  [--only STEP] [--skip STEP,STEP] [--list-modules] [--print-modules] [--help]
+#                  [--profile full|light] [--only STEP] [--skip STEP,STEP]
+#                  [--list-modules] [--print-modules] [--help]
 #
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -29,35 +30,48 @@ readonly ITERM_PROFILE_GUID="62F7D742-CDAC-4EB4-B434-560CEDB38ADB"  # config/ite
 readonly CHECK_AGENT_LABEL="local.dotfiles.check"
 
 # Components, picked in the checklist (--select) or with --with/--without.
-# Format: name|tier|category|needs|label|description
-#   tier:  required (always on), recommended (on by default), optional (off by default)
-#   needs: components it can't work without; selecting it selects them too.
+# Format: name|tier|license|category|needs|label|description
+#   tier:    required (always on), recommended (on by default), optional (off by default)
+#   license: open (every tool is under a licence in licenses/allowed.txt) or
+#            restricted (at least one tool is proprietary or source-available).
+#            The light profile leaves restricted components out; CI checks the
+#            open ones with scripts/inventory.sh --check.
+#   needs:   components it can't work without; selecting it selects them too.
 # Packages: Brewfile (core) or brewfiles/<name>.Brewfile. mise runtimes:
 # config/mise/conf.d/<name>.toml. Choices are saved in MODULES_FILE.
 readonly COMPONENTS=(
-  "core|required|Basics||Core shell|zsh plugins, starship, fzf, zoxide, mise, git, gh, delta, neovim, jq, ripgrep, fd, bat, eza"
-  "iterm2|recommended|Basics||iTerm2 + font|Dotfiles profile, JetBrains Mono Nerd Font"
-  "code-checks|recommended|Basics||Code checks|pre-commit, gitleaks, shellcheck, shfmt"
-  "aws|recommended|Cloud||AWS|awscli, Session Manager plugin, granted"
-  "eks|recommended|Cloud|aws,kubernetes|EKS|eksctl"
-  "gcp|recommended|Cloud||Google Cloud|gcloud, GKE auth plugin"
-  "azure|recommended|Cloud||Azure|az"
-  "containers|recommended|Containers & Kubernetes||Containers|Colima, docker, compose, buildx, trivy"
-  "kubernetes|recommended|Containers & Kubernetes||Kubernetes|kubectl, helm, k9s, kubectx, kustomize, stern, argocd"
-  "k8s-local|optional|Containers & Kubernetes|containers,kubernetes|Local clusters|kind, krew, kubeconform"
-  "iac|recommended|IaC & languages||IaC|terraform, tofu, terragrunt (mise), tflint, terraform-docs, sops, age"
-  "languages|recommended|IaC & languages||Languages|python, node, go (mise), uv"
-  "java|optional|IaC & languages||Java|Temurin 21"
-  "ai|recommended|AI||AI agents|Claude Code, Codex"
-  "ai-extra|optional|AI||More AI|OpenCode, Ollama"
-  "editors|recommended|Apps & system||Editors|VS Code"
-  "toolbox|recommended|Apps & system||CLI toolbox|yq, httpie, psql, btop, mtr, nmap, doggo, watch, tree, wget"
-  "db-gui|optional|Apps & system||Databases|pgcli, DBeaver"
-  "net-deep|optional|Apps & system||Network deep|Wireshark, Tailscale (privileged helper, system extension)"
-  "raycast|recommended|Apps & system||Raycast|launcher"
-  "maintenance|recommended|Apps & system||Update check|weekly check with a macOS notification"
-  "macos-defaults|optional|Apps & system||macOS defaults|Finder, Dock, keyboard preferences (user scope)"
+  "core|required|open|Basics||Core shell|zsh plugins, starship, fzf, zoxide, mise, git, gh, delta, neovim, jq, ripgrep, fd, bat, eza"
+  "iterm2|recommended|open|Basics||iTerm2 + font|Dotfiles profile, JetBrains Mono Nerd Font"
+  "code-checks|recommended|open|Basics||Code checks|pre-commit, gitleaks, shellcheck, shfmt"
+  "aws|recommended|open|Cloud||AWS|awscli, Session Manager plugin, granted"
+  "eks|recommended|open|Cloud|aws,kubernetes|EKS|eksctl"
+  "gcp|recommended|open|Cloud||Google Cloud|gcloud, GKE auth plugin"
+  "azure|recommended|open|Cloud||Azure|az"
+  "containers|recommended|open|Containers & Kubernetes||Containers|Colima, docker, compose, buildx, trivy"
+  "kubernetes|recommended|open|Containers & Kubernetes||Kubernetes|kubectl, helm, k9s, kubectx, kustomize, stern, argocd"
+  "k8s-local|optional|open|Containers & Kubernetes|containers,kubernetes|Local clusters|kind, krew, kubeconform"
+  "iac|recommended|open|IaC & languages||IaC|tofu, terragrunt (mise), tflint, terraform-docs, sops, age"
+  "terraform|recommended|restricted|IaC & languages||Terraform|terraform (mise); BUSL-1.1, source-available"
+  "languages|recommended|open|IaC & languages||Languages|python, node, go (mise), uv"
+  "java|optional|open|IaC & languages||Java|Temurin 21"
+  "ai|recommended|restricted|AI||AI agents|Claude Code (proprietary), Codex"
+  "ai-extra|optional|open|AI||More AI|OpenCode, Ollama"
+  "editors|recommended|restricted|Apps & system||Editors|VS Code (proprietary build)"
+  "toolbox|recommended|open|Apps & system||CLI toolbox|yq, httpie, psql, btop, mtr, doggo, watch, tree, wget"
+  "db-gui|optional|open|Apps & system||Databases|pgcli, DBeaver"
+  "net-deep|optional|restricted|Apps & system||Network deep|Wireshark, nmap, Tailscale (privileged helper, system extension)"
+  "raycast|recommended|restricted|Apps & system||Raycast|launcher (proprietary)"
+  "maintenance|recommended|open|Apps & system||Update check|weekly check with a macOS notification"
+  "macos-defaults|optional|open|Apps & system||macOS defaults|Finder, Dock, keyboard preferences (user scope)"
 )
+
+# Profiles are presets over the components: full starts from every recommended
+# component, light from the recommended ones whose licence class is open.
+# A release package carries a PROFILE file; the light package also ships without
+# the restricted components' Brewfiles, so there they are not offered at all.
+PACKAGE_PROFILE=""
+if [[ -f "${SCRIPT_DIR}/PROFILE" ]]; then PACKAGE_PROFILE="$(tr -d '[:space:]' <"${SCRIPT_DIR}/PROFILE")"; fi
+readonly PACKAGE_PROFILE
 
 # Every step is idempotent; component steps and cleanup skip themselves when unselected.
 readonly STEPS=(preflight brew bundle dotfiles ssh mise docker colima cloud iterm2 ai maintenance macos_defaults cleanup verify)
@@ -69,16 +83,19 @@ DRY_RUN=0
 ASSUME_YES=0
 UPGRADE=0
 PRINT_MODULES=0
+PRINT_COMPONENTS=0
 SHOW_HELP=0
 SELECT=0
 ONLY_STEP=""
 SKIP_STEPS=""
 WITH_MODULES=""
 WITHOUT_MODULES=""
+PROFILE_ARG=""   # --profile
+PROFILE=""       # effective: --profile > light package > saved > full
 declare -a ENABLED_MODULES=()
-# Parsed COMPONENTS, one entry per component; C_ON is the selection (1/0) and
+# Parsed COMPONENTS, one entry per available component; C_ON is the selection (1/0) and
 # C_PREV the selection this run started from (saved choice or default).
-declare -a C_NAME=() C_TIER=() C_CAT=() C_NEEDS=() C_LABEL=() C_DESC=() C_ON=() C_PREV=()
+declare -a C_NAME=() C_TIER=() C_LIC=() C_CAT=() C_NEEDS=() C_LABEL=() C_DESC=() C_ON=() C_PREV=()
 
 # ---------------------------------------------------------------------------
 # Logging and error handling
@@ -142,20 +159,23 @@ Usage: ./bootstrap.sh [options]
   --dry-run          Print what would change; make no changes
   --yes, -y          Assume yes for confirmations (still never creates passphrase-less keys)
   --upgrade          Also upgrade Brewfile packages and mise runtimes, then clean up (`dot update`)
+  --profile P        Start from a preset: full (every recommended component) or light
+                     (only the open-source ones). Replaces saved choices; remembered
   --with C,C         Select components, and what they need (remembered for later runs)
   --without C,C      Unselect components, and what needs them (remembered)
   --only STEP        Run preflight plus a single step
   --skip STEP,STEP   Leave steps out (e.g. colima where no VM can run)
-  --list-modules     Show components: tier, and whether each is selected
+  --list-modules     Show components: tier, licence class, and whether each is selected
   --print-modules    Print the selected components, one per line, and exit
   --help, -h         This help
 EOF
-  printf '\nComponents ([x] selected; required ones are always on):\n'
+  printf '\nProfile: %s%s\n' "$PROFILE" "$([[ "$PACKAGE_PROFILE" == light ]] && echo ' (light package: restricted components are not included)')"
+  printf 'Components ([x] selected; required ones are always on; * not open source, left out of light):\n'
   local i cat=""
   for i in "${!C_NAME[@]}"; do
     if [[ "${C_CAT[$i]}" != "$cat" ]]; then cat="${C_CAT[$i]}"; printf '  %s\n' "$cat"; fi
     printf '    [%s] %-15s %-12s %s%s\n' "$( (( C_ON[i] )) && echo x || echo ' ')" "${C_NAME[$i]}" \
-      "${C_TIER[$i]}" "${C_DESC[$i]}" "${C_NEEDS[$i]:+ (needs ${C_NEEDS[$i]//,/, })}"
+      "${C_TIER[$i]}$(lic_mark "$i")" "${C_DESC[$i]}" "${C_NEEDS[$i]:+ (needs ${C_NEEDS[$i]//,/, })}"
   done
   printf '\nSaved choices: %s\n' "$MODULES_FILE"
   printf 'Steps for --only: %s\n' "$(IFS=' '; echo "${STEPS[*]//_/-}")"
@@ -175,10 +195,12 @@ parse_args() {
       --select)    SELECT=1 ;;
       --with)      need_arg "$@"; WITH_MODULES="$2"; shift ;;
       --without)   need_arg "$@"; WITHOUT_MODULES="$2"; shift ;;
+      --profile)   need_arg "$@"; PROFILE_ARG="$2"; shift ;;
       --only)      need_arg "$@"; ONLY_STEP="$2"; shift ;;
       --skip)      need_arg "$@"; SKIP_STEPS="$2"; shift ;;
       --list-modules|--help|-h) SHOW_HELP=1 ;;
       --print-modules) PRINT_MODULES=1 ;;
+      --print-components) PRINT_COMPONENTS=1 ;;  # name, tier, licence class: for scripts
       *) die "Unknown argument: $1 (see --help)" ;;
     esac
     shift
@@ -191,13 +213,51 @@ saved_state() {
   awk -F= -v m="$1" '$1 == m && ($2 == "on" || $2 == "off") { v = $2 } END { if (v) print v }' "$MODULES_FILE"
 }
 
+# saved_profile: prints the profile from MODULES_FILE, or nothing.
+saved_profile() {
+  [[ -f "$MODULES_FILE" ]] || return 0
+  awk -F= '$1 == "profile" && ($2 == "full" || $2 == "light") { v = $2 } END { if (v) print v }' "$MODULES_FILE"
+}
+
+# The light package has no Brewfiles for restricted components: leave them out.
 load_components() {
-  local spec name tier cat needs label desc
+  local spec name tier lic cat needs label desc
   for spec in "${COMPONENTS[@]}"; do
-    IFS='|' read -r name tier cat needs label desc <<<"$spec"
-    C_NAME+=("$name"); C_TIER+=("$tier"); C_CAT+=("$cat"); C_NEEDS+=("$needs")
+    IFS='|' read -r name tier lic cat needs label desc <<<"$spec"
+    if [[ "$PACKAGE_PROFILE" == light && "$lic" == restricted ]]; then continue; fi
+    C_NAME+=("$name"); C_TIER+=("$tier"); C_LIC+=("$lic"); C_CAT+=("$cat"); C_NEEDS+=("$needs")
     C_LABEL+=("$label"); C_DESC+=("$desc"); C_ON+=(0)
   done
+}
+
+lic_mark() { if [[ "${C_LIC[$1]}" == restricted ]]; then printf '*'; fi; }
+
+# comp_default INDEX PROFILE: is the component on in that profile's preset?
+comp_default() {
+  case "${C_TIER[$1]}" in
+    required) return 0 ;;
+    optional) return 1 ;;
+  esac
+  [[ "$2" != light || "${C_LIC[$1]}" == open ]]
+}
+
+# apply_defaults: reset the selection to the current profile's preset.
+apply_defaults() {
+  local i
+  for i in "${!C_NAME[@]}"; do C_ON[i]=0; done
+  for i in "${!C_NAME[@]}"; do
+    if comp_default "$i" "$PROFILE"; then comp_on "${C_NAME[$i]}"; fi
+  done
+}
+
+unknown_component() {
+  local spec
+  for spec in "${COMPONENTS[@]}"; do
+    if [[ "${spec%%|*}" == "$1" ]]; then
+      die "$1 is not in the light package (it has tools that are not open source). Use the full package."
+    fi
+  done
+  die "Unknown component: $1 (see --list-modules)"
 }
 
 comp_idx() {
@@ -211,7 +271,7 @@ comp_idx() {
 # comp_on NAME: select NAME and, first, what it needs.
 comp_on() {
   local i n
-  i="$(comp_idx "$1")" || die "Unknown component: $1 (see --list-modules)"
+  i="$(comp_idx "$1")" || unknown_component "$1"
   if (( C_ON[i] )); then return 0; fi
   C_ON[i]=1
   local -a needs=()
@@ -222,7 +282,7 @@ comp_on() {
 # comp_off NAME: unselect NAME and whatever needs it. Fails for a required one.
 comp_off() {
   local i j
-  i="$(comp_idx "$1")" || die "Unknown component: $1 (see --list-modules)"
+  i="$(comp_idx "$1")" || unknown_component "$1"
   [[ "${C_TIER[$i]}" != required ]] || return 1
   if (( ! C_ON[i] )); then return 0; fi
   C_ON[i]=0
@@ -239,18 +299,32 @@ collect_enabled() {
   done
 }
 
-# Precedence: --with/--without > saved choice > tier default. Required is always on.
+# Precedence: --with/--without > --profile preset > saved choice > the saved
+# profile's default. Required is always on.
 resolve_modules() {
   load_components
-  local i state m
+  local i state m base
+  case "$PROFILE_ARG" in
+    ""|full|light) ;;
+    *) die "Unknown profile: ${PROFILE_ARG} (full or light)" ;;
+  esac
+  if [[ "$PACKAGE_PROFILE" == light && "$PROFILE_ARG" == full ]]; then
+    die "This is the light package: it has no restricted components. Use the full package."
+  fi
+  base="$(saved_profile)"
+  if [[ "$PACKAGE_PROFILE" == light ]]; then base=light; fi
+  base="${base:-full}"
+  PROFILE="${PROFILE_ARG:-$base}"
+  # Where this run starts from: saved choices, else the defaults they were saved under.
   for i in "${!C_NAME[@]}"; do
     state="$(saved_state "${C_NAME[$i]}")"
     if [[ -z "$state" ]]; then
-      if [[ "${C_TIER[$i]}" == optional ]]; then state=off; else state=on; fi
+      if comp_default "$i" "$base"; then state=on; else state=off; fi
     fi
     if [[ "$state" == on || "${C_TIER[$i]}" == required ]]; then comp_on "${C_NAME[$i]}"; fi
   done
   C_PREV=("${C_ON[@]}")
+  if [[ -n "$PROFILE_ARG" ]]; then apply_defaults; fi
   local -a with=() without=()
   IFS=',' read -r -a with <<<"$WITH_MODULES"
   IFS=',' read -r -a without <<<"$WITHOUT_MODULES"
@@ -273,6 +347,7 @@ save_modules() {
   mkdir -p "$(dirname "$MODULES_FILE")"
   {
     printf '# Written by bootstrap.sh. Change with: dot select (or --with/--without), or edit and rerun.\n'
+    printf 'profile=%s\n' "$PROFILE"
     for i in "${!C_NAME[@]}"; do
       if (( C_ON[i] )); then printf '%s=on\n' "${C_NAME[$i]}"; else printf '%s=off\n' "${C_NAME[$i]}"; fi
     done
@@ -300,7 +375,7 @@ pick_components() {
     collect_enabled
     size="$(stty size </dev/tty 2>/dev/null || echo '24 80')"
     height="${size% *}"; width="${size#* }"
-    avail=$(( height - 5 )); if (( avail < 3 )); then avail=3; fi
+    avail=$(( height - 6 )); if (( avail < 3 )); then avail=3; fi
     dw=$(( width - 39 )); if (( dw < 0 )); then dw=0; fi
     for r in "${!rows[@]}"; do
       if [[ "${rows[$r]}" == "i:${cur}" ]]; then crow=$r; fi
@@ -310,7 +385,7 @@ pick_components() {
     if (( top < 0 )); then top=0; fi
     if (( crow >= top + avail )); then top=$(( crow - avail + 1 )); fi
 
-    out="${E}[H${E}[2J${E}[1mSelect components${E}[0m  ${E}[2m(change later with: dot select)${E}[0m"$'\n\n'
+    out="${E}[H${E}[2J${E}[1mSelect components${E}[0m  ${E}[2m(${PROFILE} profile; change later with: dot select)${E}[0m"$'\n\n'
     for (( r = top; r < top + avail && r < ${#rows[@]}; r++ )); do
       if [[ "${rows[$r]}" == c:* ]]; then
         out+=" ${E}[1m${rows[$r]#c:}${E}[0m"$'\n'
@@ -320,10 +395,11 @@ pick_components() {
       if [[ "${C_TIER[$i]}" == required ]]; then box="■"; elif (( C_ON[i] )); then box="x"; else box=" "; fi
       line="${C_DESC[$i]}"
       if (( ${#line} > dw )); then line="${line:0:$(( dw > 3 ? dw - 3 : 0 ))}..."; fi
-      line="$(printf '[%s] %-15s %-*s  %s' "$box" "${C_LABEL[$i]}" "$dw" "$line" "${E}[2m${C_TIER[$i]}${E}[0m")"
+      line="$(printf '[%s] %-15s %-*s  %s' "$box" "${C_LABEL[$i]}" "$dw" "$line" "${E}[2m${C_TIER[$i]}$(lic_mark "$i")${E}[0m")"
       if (( i == cur )); then out+=" ${E}[7m▸ ${line}${E}[0m"$'\n'; else out+="   ${line}"$'\n'; fi
     done
     out+=$'\n'"${E}[2m${#ENABLED_MODULES[@]} of ${#C_NAME[@]} selected   ↑↓ move  space toggle  a all  n none  d defaults  enter continue  q quit${E}[0m"
+    out+=$'\n'"${E}[2m* has tools that are not open source; the light profile leaves it out${E}[0m"
     if [[ -n "$msg" ]]; then out+=$'\n'"${msg}"; fi
     printf '%s' "$out" >/dev/tty
 
@@ -343,9 +419,7 @@ pick_components() {
         else comp_on "${C_NAME[$cur]}"; fi ;;
       a) for i in "${!C_NAME[@]}"; do comp_on "${C_NAME[$i]}"; done ;;
       n) for i in "${!C_NAME[@]}"; do comp_off "${C_NAME[$i]}" || true; done ;;
-      d) for i in "${!C_NAME[@]}"; do
-           if [[ "${C_TIER[$i]}" == optional ]]; then comp_off "${C_NAME[$i]}"; else comp_on "${C_NAME[$i]}"; fi
-         done ;;
+      d) apply_defaults ;;
       "") break ;;
       q|"$E") printf '%s' "${E}[?25h${E}[?1049l" >/dev/tty; trap - INT TERM; return 1 ;;
     esac
@@ -709,7 +783,7 @@ ensure_login_shell() {
 }
 
 # mise reads every ~/.config/mise/conf.d/*.toml. Each component with runtimes
-# (iac, languages) has its own file there, linked only while it is selected.
+# (iac, terraform, languages) has its own file there, linked only while it is selected.
 link_mise_runtimes() {
   local src name dst="${HOME}/.config/mise/conf.d"
   for src in "${SCRIPT_DIR}"/config/mise/conf.d/*.toml; do
@@ -1095,6 +1169,11 @@ main() {
   parse_args "$@"
   resolve_modules
   if (( SHOW_HELP )); then usage; return 0; fi
+  if (( PRINT_COMPONENTS )); then
+    local i
+    for i in "${!C_NAME[@]}"; do printf '%s\t%s\t%s\n' "${C_NAME[$i]}" "${C_TIER[$i]}" "${C_LIC[$i]}"; done
+    return 0
+  fi
   if (( PRINT_MODULES )); then
     local m
     for m in "${ENABLED_MODULES[@]+"${ENABLED_MODULES[@]}"}"; do printf '%s\n' "$m"; done
@@ -1115,7 +1194,7 @@ main() {
   log "Log file: ${LOG_FILE}"
   (( DRY_RUN )) && warn "DRY RUN: no changes will be made."
   (( UPGRADE )) && log "Upgrade mode: Brewfile packages and mise runtimes will be upgraded."
-  log "Components: $(IFS=' '; echo "${ENABLED_MODULES[*]}")"
+  log "Profile: ${PROFILE}. Components: $(IFS=' '; echo "${ENABLED_MODULES[*]}")"
   save_modules
 
   local steps=("${STEPS[@]}")

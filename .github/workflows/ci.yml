@@ -4,9 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    # Mondays: catch upstream Homebrew renames/removals before a fresh bootstrap does.
-    - cron: "17 6 * * 1"
+  # The weekly upstream check (renames, removals, licence changes) is release.yml.
   workflow_dispatch:
 
 permissions:
@@ -37,12 +35,28 @@ jobs:
         run: |
           brew update --quiet # current Homebrew (tap trust) and metadata
           scripts/check-brewfiles.sh --taps
+      - name: Licence gate (every tool in an open component has an allowed licence)
+        run: scripts/inventory.sh --check
       - name: Secret scan (full history)
         run: |
           brew install --quiet gitleaks
           gitleaks git --redact --verbose .
       - name: bootstrap dry run, all components
         run: ./bootstrap.sh --dry-run --yes --with k8s-local,java,ai-extra,db-gui,net-deep,macos-defaults
+      - name: bootstrap dry run, light profile (no restricted component selected)
+        run: |
+          ./bootstrap.sh --dry-run --yes --profile light --with k8s-local,java,ai-extra,db-gui,macos-defaults
+          if ./bootstrap.sh --profile light --print-modules | grep -Ex 'terraform|ai|editors|raycast|net-deep'; then
+            echo "::error::light profile selects a restricted component"; exit 1
+          fi
+      - name: Release packages build; the light one offers no restricted component
+        run: |
+          scripts/package.sh ci "$RUNNER_TEMP/dist"
+          mkdir "$RUNNER_TEMP/light" && tar -xzf "$RUNNER_TEMP/dist/dotfiles-light-ci.tar.gz" -C "$RUNNER_TEMP/light"
+          cd "$RUNNER_TEMP/light/dotfiles-light-ci"
+          test ! -e brewfiles/ai.Brewfile && test ! -e config/mise/conf.d/terraform.toml
+          ./bootstrap.sh --dry-run --yes
+          bin/dot version
       # script(1) gives the checklist a terminal; the keys go down from "iTerm2 + font"
       # to AWS and uncheck it, which must uncheck EKS (it needs AWS) too.
       - name: component checklist (scripted keys in a pseudo-terminal)

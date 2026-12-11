@@ -1,0 +1,41 @@
+# Licences a tool may have in an "open" component, and so in the light profile.
+# One SPDX identifier per line. scripts/inventory.sh --check enforces it.
+#
+# The rule: free and open-source licences. Everything here is OSI-approved,
+# except `curl`, which is MIT with a different name. Source-available (BUSL,
+# SSPL, Elastic, Nmap's NPSL) and proprietary licences are left out on purpose.
+#
+# Copyleft is allowed: these are tools you run, not code you link or ship.
+# If your policy differs, delete the GPL/LGPL/EUPL lines and run
+# `dot inventory --check` to see which components have to become restricted.
+
+# Permissive
+0BSD
+Apache-2.0
+BSD-2-Clause
+BSD-3-Clause
+ISC
+MIT
+PostgreSQL
+PSF-2.0
+Python-2.0
+Unlicense
+Zlib
+curl
+OFL-1.1
+
+# Weak copyleft
+MPL-2.0
+LGPL-2.0-only
+LGPL-2.0-or-later
+LGPL-2.1-only
+LGPL-2.1-or-later
+LGPL-3.0-only
+LGPL-3.0-or-later
+EUPL-1.2
+
+# Strong copyleft
+GPL-2.0-only
+GPL-2.0-or-later
+GPL-3.0-only
+GPL-3.0-or-later
