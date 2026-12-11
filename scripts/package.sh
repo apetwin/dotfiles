@@ -6,7 +6,8 @@
 #   light  the same, without the Brewfiles and mise files of restricted
 #          components (see COMPONENTS in bootstrap.sh). Its bootstrap.sh does
 #          not offer them, so it cannot install a tool that is not open source.
-# Files come from the working tree, as git lists them (ignored files stay out).
+# Only files git tracks are packaged, with their working-tree content: build
+# leftovers and anything else untracked stay out.
 # Usage: scripts/package.sh VERSION [OUTDIR]     (OUTDIR default: ./dist)
 set -Eeuo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,7 +25,7 @@ for profile in full light; do
   dir="${STAGE}/${name}"
   mkdir -p "$dir"
   # Repo plumbing (CI, hooks) is not part of an install.
-  git ls-files -z --cached --others --exclude-standard -- . ':!.github' ':!.pre-commit-config.yaml' ':!.gitignore' \
+  git ls-files -z -- . ':!.github' ':!.pre-commit-config.yaml' ':!.gitignore' \
     | while IFS= read -r -d '' f; do if [[ -f "$f" ]]; then printf '%s\0' "$f"; fi; done \
     | tar -cf - --null -T - | tar -xf - -C "$dir"
   printf '%s\n' "$VERSION" >"${dir}/VERSION"
