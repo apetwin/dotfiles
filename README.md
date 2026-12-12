@@ -16,10 +16,9 @@ exec zsh                          # or open iTerm2: the "Dotfiles" profile is th
 dot verify                        # re-run any time
 ```
 
-The repo is private. On a fresh Mac, `git` asks for a username and password:
-use your GitHub username and a fine-grained token with read access to this
-repo. The first `git` call also triggers the Xcode Command Line Tools
-installer; rerun `bootstrap.sh` when it finishes. Every step checks before it
+On a fresh Mac the first `git` call triggers the Xcode Command Line Tools
+installer; rerun `bootstrap.sh` when it finishes. No Xcode tools yet, or no
+wish for a checkout? Use the [installer](#install-from-a-release) instead. Every step checks before it
 acts, so rerunning is always safe. Concurrent runs are refused (a `lockf`
 lock).
 
@@ -184,16 +183,9 @@ release, downloads the package, checks it against `SHA256SUMS`, unpacks it to
 `~/dotfiles` and starts `bootstrap.sh`. It needs only what macOS ships.
 
 ```bash
-# while the repo is private: a fine-grained token with read access to this repo's Contents
-export GH_TOKEN=...
-curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
-  https://api.github.com/repos/apetwin/dotfiles/contents/install.sh | bash -s -- --profile light
-
-# with gh signed in
-gh release download -R apetwin/dotfiles --pattern install.sh --output - | bash -s -- --profile light
-
-# once the repo is public
-curl -fsSL https://github.com/apetwin/dotfiles/releases/latest/download/install.sh | bash -s -- --profile light
+curl -fsSL https://github.com/apetwin/dotfiles/releases/latest/download/install.sh | bash                          # full
+curl -fsSL https://github.com/apetwin/dotfiles/releases/latest/download/install.sh | bash -s -- --profile light   # open-source tools only
+curl -fsSL https://github.com/apetwin/dotfiles/releases/latest/download/install.sh | bash -s -- -- --dry-run      # unpack, then a bootstrap dry run
 ```
 
 | Option | Effect |
@@ -207,8 +199,11 @@ curl -fsSL https://github.com/apetwin/dotfiles/releases/latest/download/install.
 Run it again to move to a newer release: the previous package is kept beside
 the new one as `~/dotfiles.<version>.<timestamp>`, so anything you edited in it
 (a `mise use -g` pin, say) is still there to copy over. It refuses to unpack
-over a git checkout or a directory that is not a dotfiles package. The script
-hands the token to `curl` through a file descriptor, never on a command line. The
+over a git checkout or a directory that is not a dotfiles package. No
+credential is needed. When `gh` is signed in, or `GH_TOKEN` is set, the script
+uses it, which helps past GitHub's limit on anonymous API calls (60 an hour
+per address) and makes a private fork work; the token goes to `curl` through a
+file descriptor, never on a command line. The
 checksum catches a broken or swapped download; it is not a signature, since
 both files come from the same release.
 
@@ -223,8 +218,7 @@ gh run download <run-id>                                 # packages of any run, 
 ```
 
 Weekly releases are named after the date; a version you choose can be any
-`v1.2.0`-style tag, with an optional `-rc.1` suffix. The repo is private, so
-downloads need `gh` (or a browser) signed in with access to it.
+`v1.2.0`-style tag, with an optional `-rc.1` suffix.
 
 The release notes list the tools whose version changed. Versions are not
 pinned: a package installs whatever is current when you run it, and the
