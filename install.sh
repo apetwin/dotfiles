@@ -7,12 +7,12 @@
 #   curl -fsSL https://github.com/apetwin/dotfiles/releases/latest/download/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- --profile light
 #
-# The repo is private for now, so the download needs a credential. Either
-#   - gh, signed in (gh auth login), or
-#   - GH_TOKEN or GITHUB_TOKEN: a fine-grained token with read access to
-#     Contents of this repo. It is passed to curl in a config file descriptor,
-#     never on a command line, and never printed.
-# With neither, the download is tried without one (works once the repo is public).
+# No credential is needed. One is used when it is there, which helps past
+# GitHub's limit on anonymous API calls and makes a private fork work:
+#   - GH_TOKEN or GITHUB_TOKEN: a token that can read the repo's Contents.
+#     It is passed to curl in a config file descriptor, never on a command
+#     line, and never printed.
+#   - else gh, when it is signed in (gh auth login).
 #
 # Options (or the environment variable in brackets):
 #   --profile full|light   which package [DOTFILES_PROFILE]; default full
@@ -88,7 +88,7 @@ api() {
 }
 
 no_access() {
-  die "can't read the releases of ${REPO} ($1). The repo is private: sign in with 'gh auth login', or set GH_TOKEN to a token that can read it."
+  die "can't read the releases of ${REPO} ($1). GitHub limits anonymous API calls, and a private fork needs a credential: sign in with 'gh auth login', or set GH_TOKEN to a token that can read it."
 }
 
 # 1. Which release, and where its files are.
